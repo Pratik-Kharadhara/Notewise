@@ -58,15 +58,11 @@ export class JobOrchestrator {
     console.log(`[JobOrchestrator] [Stage 3] Preparing & cleaning audio for job ${jobId}...`);
     await db.updateJob(jobId, { stage: 'noise_reduction', progress: 35 });
 
-    let wavPath = recording.raw_audio_path;
-    if (wavPath) {
-      try {
-        wavPath = await convertToWav(wavPath);
-      } catch (e: any) {
-        console.warn('[JobOrchestrator] WAV conversion warning:', e.message);
-      }
+    if (!recording.raw_audio_path) {
+      throw new Error('Recording raw_audio_path is missing');
     }
 
+    const wavPath = await convertToWav(recording.raw_audio_path);
     const cleanedWavPath = await audioClient.cleanAudio(wavPath, jobId);
     await db.updateRecording(recording.id, { cleaned_audio_path: cleanedWavPath });
 

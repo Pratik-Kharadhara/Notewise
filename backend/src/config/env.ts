@@ -27,6 +27,8 @@ export const env = {
   OPENAI_API_KEY: process.env.OPENAI_API_KEY || '',
   WHISPER_PATH: process.env.WHISPER_PATH || 'whisper',
   WHISPER_MODEL_PATH: process.env.WHISPER_MODEL_PATH || 'models/ggml-base.bin',
+  FFMPEG_PATH: process.env.FFMPEG_PATH || '',
+  FFPROBE_PATH: process.env.FFPROBE_PATH || '',
   UPLOADS_DIR,
   CLEANED_DIR,
   MAX_FILE_SIZE_BYTES: 100 * 1024 * 1024, // 100 MB per contract
