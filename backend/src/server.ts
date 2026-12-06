@@ -1,11 +1,17 @@
 import { createApp } from './app';
 import { env } from './config/env';
 import { initDatabase } from './db';
+import { resolveFfmpegPaths } from './services/audioConverter';
 
 async function bootstrap() {
   console.log('----------------------------------------------------');
   console.log('🚀 Starting Notewise Express Backend (TypeScript)');
   console.log('----------------------------------------------------');
+
+  // Enforce FFmpeg/FFprobe availability at startup
+  const { ffmpegPath, ffprobePath } = resolveFfmpegPaths();
+  console.log(`[FFmpeg] Binary ready: ${ffmpegPath}`);
+  console.log(`[FFprobe] Binary ready: ${ffprobePath}`);
 
   // Initialize DB pool / fallback seed store
   await initDatabase();

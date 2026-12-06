@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import ffmpeg from 'fluent-ffmpeg';
+import ffmpegStatic from 'ffmpeg-static';
+import ffprobeStatic from 'ffprobe-static';
 import { env } from '../config/env';
 
 export interface AudioChunk {
@@ -10,6 +12,43 @@ export interface AudioChunk {
   duration: number;
 }
 
+export interface FfmpegPaths {
+  ffmpegPath: string;
+  ffprobePath: string;
+}
+
+/**
+ * Resolves and validates ffmpeg and ffprobe binary paths.
+ * Prefers explicit env overrides, otherwise uses bundled static binaries.
+ */
+export function resolveFfmpegPaths(): FfmpegPaths {
+  const ffmpegPath = env.FFMPEG_PATH || ffmpegStatic || '';
+  const ffprobePath = env.FFPROBE_PATH || ffprobeStatic?.path || '';
+
+  if (!ffmpegPath || !fs.existsSync(ffmpegPath)) {
+    throw new Error(
+      `FFmpeg binary not found (${ffmpegPath || 'unset'}). Install ffmpeg-static or set FFMPEG_PATH.`
+    );
+  }
+  if (!ffprobePath || !fs.existsSync(ffprobePath)) {
+    throw new Error(
+      `FFprobe binary not found (${ffprobePath || 'unset'}). Install ffprobe-static or set FFPROBE_PATH.`
+    );
+  }
+
+  ffmpeg.setFfmpegPath(ffmpegPath);
+  ffmpeg.setFfprobePath(ffprobePath);
+
+  return { ffmpegPath, ffprobePath };
+}
+
+// Configure fluent-ffmpeg paths on module load when binaries exist
+try {
+  resolveFfmpegPaths();
+} catch (err: any) {
+  console.warn(`[AudioConverter] ${err.message}`);
+}
+
 /**
  * Checks if a file has a valid RIFF/WAVE header
  */
@@ -17,9 +56,10 @@ export function isWavFile(filePath: string): boolean {
   try {
     const buffer = Buffer.alloc(12);
     const fd = fs.openSync(filePath, 'r');
-    fs.readSync(fd, buffer, 0, 12, 0);
+    const bytesRead = fs.readSync(fd, buffer, 0, 12, 0);
     fs.closeSync(fd);
     return (
+      bytesRead === 12 &&
       buffer.toString('ascii', 0, 4) === 'RIFF' &&
       buffer.toString('ascii', 8, 12) === 'WAVE'
     );
@@ -29,17 +69,39 @@ export function isWavFile(filePath: string): boolean {
 }
 
 /**
- * Converts any audio file to 16kHz mono WAV suitable for Whisper and noisereduce
+ * Safely deletes a temporary file if it exists.
+ */
+function safeUnlink(filePath: string): void {
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+/**
+ * Converts any non-WAV audio file to 16kHz mono PCM WAV suitable for Whisper and noisereduce.
+ * Fails explicitly on missing inputs, missing FFmpeg binaries, or conversion errors (never silently passes through).
  */
 export async function convertToWav(inputPath: string): Promise<string> {
-  // If already a valid WAV file, no conversion needed
-  if (isWavFile(inputPath)) {
+  if (!inputPath || !fs.existsSync(inputPath)) {
+    throw new Error(`Input audio file does not exist: ${inputPath || '(empty)'}`);
+  }
+
+  const ext = path.extname(inputPath).toLowerCase();
+  if (ext === '.wav' && isWavFile(inputPath)) {
     return inputPath;
   }
 
+  // Enforce FFmpeg binary availability before starting conversion
+  resolveFfmpegPaths();
+
+  const baseName = path.basename(inputPath, ext || undefined);
   const outputPath = path.join(
     env.UPLOADS_DIR,
-    `converted-${Date.now()}-${path.basename(inputPath, path.extname(inputPath))}.wav`
+    `converted-${Date.now()}-${baseName}.wav`
   );
 
   return new Promise((resolve, reject) => {
@@ -47,11 +109,24 @@ export async function convertToWav(inputPath: string): Promise<string> {
       .toFormat('wav')
       .audioChannels(1)
       .audioFrequency(16000)
-      .on('end', () => resolve(outputPath))
+      .audioCodec('pcm_s16le')
+      .on('end', () => {
+        try {
+          const stats = fs.statSync(outputPath);
+          if (stats.size <= 44) {
+            safeUnlink(outputPath);
+            reject(new Error(`FFmpeg produced an empty WAV file for ${path.basename(inputPath)}`));
+            return;
+          }
+          resolve(outputPath);
+        } catch (err: any) {
+          safeUnlink(outputPath);
+          reject(new Error(`FFmpeg output verification failed: ${err.message}`));
+        }
+      })
       .on('error', (err) => {
-        console.warn(`[AudioConverter] FFmpeg conversion failed (${err.message}), using original file if accessible.`);
-        // Fallback if ffmpeg is not installed on the host
-        resolve(inputPath);
+        safeUnlink(outputPath);
+        reject(new Error(`FFmpeg WAV conversion failed for ${path.basename(inputPath)}: ${err.message}`));
       })
       .save(outputPath);
   });
@@ -72,4 +147,3 @@ export async function chunkAudio(filePath: string): Promise<AudioChunk[]> {
 
   return [singleChunk];
 }
-
