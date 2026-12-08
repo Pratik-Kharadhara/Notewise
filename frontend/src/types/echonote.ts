@@ -10,7 +10,7 @@ export interface Folder {
   noteCount?: number;
 }
 
-export type RecordingStatus = 'done' | 'processing' | 'failed';
+export type RecordingStatus = 'done' | 'partial' | 'processing' | 'failed';
 
 export type PipelineStage =
   | 'uploaded'
@@ -92,10 +92,11 @@ export interface Recording {
 export interface JobStatusResponse {
   jobId: string;
   recordingId: string;
-  status: 'queued' | 'processing' | 'done' | 'failed';
+  status: 'queued' | 'processing' | 'done' | 'partial' | 'failed';
   stage: PipelineStage;
   progress: number;
   error?: string;
+  completed_artifacts?: string[];
 }
 
 export interface ChatMessage {

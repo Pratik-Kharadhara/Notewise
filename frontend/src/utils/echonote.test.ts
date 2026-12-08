@@ -10,6 +10,7 @@ import {
 import { filterAndSortNotes, filterActivityByTab } from './notesFilters';
 import { mindmapJsonToMarkdown, countMindmapNodes } from './mindmapFormat';
 import { normalizeNotes } from './normalizeNotes';
+import { isTerminalJobStatus } from './jobStatus';
 import type { Recording } from '../types/echonote';
 
 test('validateAudioFile accepts valid mp3, wav, m4a, and webm files', () => {
@@ -193,5 +194,14 @@ test('normalizeNotes normalizes database prompt snake_case to camelCase UI prope
   assert.deepEqual(normalized.keyPoints, ['Paging avoids external fragmentation', 'TLB caches page entries']);
   assert.deepEqual(normalized.revisionSheet, ['Review inverted page tables', 'Memorize TLB hit ratio formula']);
   assert.equal(normalized.definitions[0].meaning, 'Interrupt raised by hardware when page not in RAM');
+});
+
+test('isTerminalJobStatus stops polling on done, partial, and failed', () => {
+  assert.equal(isTerminalJobStatus('done'), true);
+  assert.equal(isTerminalJobStatus('partial'), true);
+  assert.equal(isTerminalJobStatus('failed'), true);
+  assert.equal(isTerminalJobStatus('queued'), false);
+  assert.equal(isTerminalJobStatus('processing'), false);
+  assert.equal(isTerminalJobStatus(undefined), false);
 });
 

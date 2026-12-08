@@ -2,6 +2,7 @@ import { createApp } from './app';
 import { env } from './config/env';
 import { initDatabase } from './db';
 import { resolveFfmpegPaths } from './services/audioConverter';
+import { jobOrchestrator } from './services/jobOrchestrator';
 
 async function bootstrap() {
   console.log('----------------------------------------------------');
@@ -15,6 +16,9 @@ async function bootstrap() {
 
   // Initialize DB pool / fallback seed store
   await initDatabase();
+
+  // Recover any jobs left in queued/processing from a prior crash or restart
+  await jobOrchestrator.recoverInterruptedJobs();
 
   const app = createApp();
 

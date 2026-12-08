@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../services/index.js';
 import type { JobStatusResponse } from '../types/echonote';
+import { isTerminalJobStatus } from '../utils/jobStatus';
+
+export { isTerminalJobStatus };
 
 interface UsePollJobOptions {
   intervalMs?: number;
@@ -9,7 +12,7 @@ interface UsePollJobOptions {
 
 /**
  * Polls GET /api/jobs/:jobId every 2–3 seconds.
- * - Stops automatically when status reaches "done" or "failed" or on unmount.
+ * - Stops automatically when status reaches "done", "partial", or "failed" or on unmount.
  * - Uses exponential backoff if network requests fail.
  * - Smoothly animates displayProgress without jumping backwards.
  */
@@ -51,7 +54,7 @@ export function usePollJob(jobId: string | undefined, options: UsePollJobOptions
         next.status === 'done' ? 100 : Math.max(prev, next.progress)
       );
 
-      if (next.status !== 'done' && next.status !== 'failed') {
+      if (!isTerminalJobStatus(next.status)) {
         timerRef.current = window.setTimeout(pollOnce, baseInterval);
       }
     } catch (err) {
