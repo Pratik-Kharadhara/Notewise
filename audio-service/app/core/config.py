@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     nr_block_seconds: float = 30.0
     nr_pad_seconds: float = 2.0
 
+    # Local speech-to-text (faster-whisper)
+    whisper_model: str = "small"
+    whisper_device: str = "cpu"
+    whisper_compute_type: str = "int8"
+    whisper_vad_filter: bool = True
+
     @property
     def max_file_size_bytes(self) -> int:
         return int(self.max_file_size_mb * 1024 * 1024)
