@@ -80,6 +80,7 @@ export function ProcessingPage() {
 
   const currentStageIndex = getStageIndex(job?.stage);
   const isDone = job?.status === 'done';
+  const isPartial = job?.status === 'partial';
   const isFailed = job?.status === 'failed';
 
   return (
@@ -112,10 +113,16 @@ export function ProcessingPage() {
                   <div className="flex flex-wrap items-center gap-2 mb-2">
                     <Badge
                       variant={
-                        isDone ? 'transcribed' : isFailed ? 'failed' : 'processing'
+                        isDone
+                          ? 'transcribed'
+                          : isPartial
+                            ? 'amber'
+                            : isFailed
+                              ? 'failed'
+                              : 'processing'
                       }
                     >
-                      {isDone ? 'DONE' : isFailed ? 'FAILED' : 'PROCESSING'}
+                      {isDone ? 'DONE' : isPartial ? 'PARTIAL' : isFailed ? 'FAILED' : 'PROCESSING'}
                     </Badge>
                     {recording?.subjectLabel && (
                       <Badge variant="indigo">{recording.subjectLabel}</Badge>
@@ -127,56 +134,73 @@ export function ProcessingPage() {
                   <p className="text-sm text-slate-500 mt-1">
                     {isDone
                       ? 'Your lecture notes, cheatsheet, mindmap, and transcript are ready.'
-                      : isFailed
-                        ? 'One of the background workers encountered an issue.'
-                        : 'Polling job status automatically every few seconds.'}
+                      : isPartial
+                        ? 'Transcript and available study outputs are ready; some artifacts failed and can be retried.'
+                        : isFailed
+                          ? 'One of the background workers encountered an issue.'
+                          : 'Polling job status automatically every few seconds.'}
                   </p>
                 </div>
 
-                {isDone && job?.recordingId && (
-                  <Button
-                    size="lg"
-                    onClick={() => navigate(`/notes/${job.recordingId}`)}
-                    icon={<ArrowRight className="w-4 h-4" />}
-                  >
-                    Open Study Notes
-                  </Button>
-                )}
+                <div className="flex flex-wrap items-center gap-3">
+                  {(isDone || isPartial) && job?.recordingId && (
+                    <Button
+                      size="lg"
+                      variant={isPartial ? 'secondary' : 'primary'}
+                      onClick={() => navigate(`/notes/${job.recordingId}`)}
+                      icon={<ArrowRight className="w-4 h-4" />}
+                    >
+                      {isPartial ? 'Open Partial Notes' : 'Open Study Notes'}
+                    </Button>
+                  )}
 
-                {isFailed && (
-                  <Button
-                    variant="danger"
-                    size="lg"
-                    loading={isRetrying}
-                    onClick={retry}
-                    icon={<RotateCcw className="w-4 h-4" />}
-                  >
-                    Retry Processing
-                  </Button>
-                )}
+                  {(isFailed || isPartial) && (
+                    <Button
+                      variant={isFailed ? 'danger' : 'primary'}
+                      size="lg"
+                      loading={isRetrying}
+                      onClick={retry}
+                      icon={<RotateCcw className="w-4 h-4" />}
+                    >
+                      {isPartial ? 'Retry Missing Outputs' : 'Retry Processing'}
+                    </Button>
+                  )}
+                </div>
               </div>
 
               <ProgressBar
                 value={displayProgress}
-                tone={isDone ? 'emerald' : isFailed ? 'rose' : 'indigo'}
+                tone={isDone ? 'emerald' : isPartial ? 'amber' : isFailed ? 'rose' : 'indigo'}
                 label={
                   isDone
                     ? 'All pipeline stages complete'
-                    : isFailed
-                      ? 'Pipeline interrupted'
-                      : `Stage: ${PIPELINE_STEPS[currentStageIndex]?.label || 'Queued'}`
+                    : isPartial
+                      ? 'Pipeline finished with partial outputs'
+                      : isFailed
+                        ? 'Pipeline interrupted'
+                        : `Stage: ${PIPELINE_STEPS[currentStageIndex]?.label || 'Queued'}`
                 }
                 showPercent
               />
 
-              {(isFailed || error) && (
+              {(isFailed || isPartial || error) && (
                 <div
                   role="alert"
-                  className="p-4 rounded-2xl bg-rose-50 border border-rose-200 flex items-start gap-3 text-sm text-rose-800"
+                  className={`p-4 rounded-2xl border flex items-start gap-3 text-sm ${
+                    isPartial && !error
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
                 >
-                  <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                  <AlertCircle
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      isPartial && !error ? 'text-amber-600' : 'text-rose-600'
+                    }`}
+                  />
                   <div className="flex-1">
-                    <p className="font-bold">Processing error</p>
+                    <p className="font-bold">
+                      {isPartial && !error ? 'Partial generation warning' : 'Processing error'}
+                    </p>
                     <p className="mt-0.5">
                       {job?.error || error || 'Unable to fetch job status. Retrying with backoff.'}
                     </p>
@@ -188,10 +212,14 @@ export function ProcessingPage() {
               <ol className="space-y-3" aria-label="Processing pipeline stages">
                 {PIPELINE_STEPS.map((step, idx) => {
                   const completed =
-                    isDone || (!isFailed && idx < currentStageIndex);
+                    isDone ||
+                    (isPartial && idx < PIPELINE_STEPS.length - 1) ||
+                    (!isFailed && !isPartial && idx < currentStageIndex);
                   const active =
-                    !isDone && !isFailed && idx === currentStageIndex;
-                  const failedHere = isFailed && idx === currentStageIndex;
+                    !isDone && !isPartial && !isFailed && idx === currentStageIndex;
+                  const failedHere =
+                    (isFailed && idx === currentStageIndex) ||
+                    (isPartial && idx === PIPELINE_STEPS.length - 1);
 
                   return (
                     <li
@@ -256,7 +284,7 @@ export function ProcessingPage() {
                 >
                   Back to All Notes
                 </Link>
-                {!isDone && !isFailed && (
+                {!isDone && !isPartial && !isFailed && (
                   <p className="text-xs text-slate-400">
                     You can leave this page safely — processing continues in the background.
                   </p>

@@ -138,7 +138,8 @@ export function NoteDetailPage() {
     );
   }
 
-  if (recording.status !== 'done' || !recording.notes) {
+  const isReady = recording.status === 'done' || recording.status === 'partial';
+  if (!isReady) {
     return (
       <div className="p-5 md:p-8 max-w-3xl mx-auto">
         <Card highlighted padding="lg" className="text-center space-y-4">
@@ -240,17 +241,61 @@ export function NoteDetailPage() {
 
         {/* Active Tab Panel */}
         <section role="tabpanel" aria-label={activeTab} className="no-print">
-          {activeTab === 'notes' && <NotesTabContent notes={recording.notes} />}
+          {activeTab === 'notes' &&
+            (recording.notes ? (
+              <NotesTabContent notes={recording.notes} />
+            ) : (
+              <Card padding="lg" className="text-center space-y-3">
+                <p className="text-sm text-slate-600">
+                  Structured notes were not generated for this partial job.
+                </p>
+                <Button onClick={() => navigate(`/processing/${recording.jobId}`)}>
+                  Retry Missing Outputs
+                </Button>
+              </Card>
+            ))}
 
-          {activeTab === 'revision' && <RevisionSheetTab notes={recording.notes} />}
+          {activeTab === 'revision' &&
+            (recording.notes ? (
+              <RevisionSheetTab notes={recording.notes} />
+            ) : (
+              <Card padding="lg" className="text-center space-y-3">
+                <p className="text-sm text-slate-600">
+                  Revision sheet is unavailable until structured notes are generated.
+                </p>
+                <Button onClick={() => navigate(`/processing/${recording.jobId}`)}>
+                  Retry Missing Outputs
+                </Button>
+              </Card>
+            ))}
 
-          {activeTab === 'cheatsheet' && recording.cheatsheet && (
-            <CheatsheetTab cheatsheet={recording.cheatsheet} />
-          )}
+          {activeTab === 'cheatsheet' &&
+            (recording.cheatsheet ? (
+              <CheatsheetTab cheatsheet={recording.cheatsheet} />
+            ) : (
+              <Card padding="lg" className="text-center space-y-3">
+                <p className="text-sm text-slate-600">
+                  Cheatsheet was not generated for this partial job.
+                </p>
+                <Button onClick={() => navigate(`/processing/${recording.jobId}`)}>
+                  Retry Missing Outputs
+                </Button>
+              </Card>
+            ))}
 
-          {activeTab === 'mindmap' && recording.mindmap && (
-            <MindmapTab mindmap={recording.mindmap} />
-          )}
+          {activeTab === 'mindmap' &&
+            (recording.mindmap ? (
+              <MindmapTab mindmap={recording.mindmap} />
+            ) : (
+              <Card padding="lg" className="text-center space-y-3">
+                <p className="text-sm text-slate-600">
+                  Mindmap was not generated for this partial job.
+                </p>
+                <Button onClick={() => navigate(`/processing/${recording.jobId}`)}>
+                  Retry Missing Outputs
+                </Button>
+              </Card>
+            ))}
 
           {activeTab === 'qa' && <LectureQaTab recording={recording} />}
 
