@@ -16,6 +16,7 @@ from app.core.errors import (
     InvalidFileTypeError,
 )
 from app.services.noise_reduction import reduce_noise_wav
+from app.services.transcription import transcribe_wav
 
 logger = logging.getLogger("audio-service")
 router = APIRouter()
@@ -44,13 +45,8 @@ def _looks_like_wav(path: Path) -> bool:
     return len(header) == 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE"
 
 
-@router.get("/health")
-def health():
-    return {"status": "ok"}
-
-
-@router.post("/clean")
-async def clean(request: Request, file: UploadFile = File(...)):
+async def _receive_wav_upload(request: Request, file: UploadFile, dest: Path) -> None:
+    """Validate WAV metadata, stream upload within size limits, and verify RIFF/WAVE header."""
     if not file.filename or not file.filename.lower().endswith(".wav"):
         raise InvalidFileTypeError("Only WAV files are supported")
 
@@ -60,15 +56,25 @@ async def clean(request: Request, file: UploadFile = File(...)):
         if int(declared) > settings.max_file_size_bytes + CHUNK_SIZE:
             raise _too_large()
 
+    await _save_upload(file, dest)
+
+    if not _looks_like_wav(dest):
+        raise CorruptedAudioError("File is not a valid WAV file")
+
+
+@router.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@router.post("/clean")
+async def clean(request: Request, file: UploadFile = File(...)):
     workdir = Path(tempfile.mkdtemp(prefix="audio-clean-"))
     try:
         input_path = workdir / "input.wav"
         output_path = workdir / "cleaned.wav"
 
-        await _save_upload(file, input_path)
-
-        if not _looks_like_wav(input_path):
-            raise CorruptedAudioError("File is not a valid WAV file")
+        await _receive_wav_upload(request, file, input_path)
 
         async with _job_slots:
             # CPU-heavy: run in a worker thread so the event loop stays free
@@ -86,3 +92,17 @@ async def clean(request: Request, file: UploadFile = File(...)):
         filename="cleaned.wav",
         background=BackgroundTask(shutil.rmtree, workdir, ignore_errors=True),
     )
+
+
+@router.post("/transcribe")
+async def transcribe(request: Request, file: UploadFile = File(...)):
+    workdir = Path(tempfile.mkdtemp(prefix="audio-transcribe-"))
+    try:
+        input_path = workdir / "input.wav"
+        await _receive_wav_upload(request, file, input_path)
+
+        async with _job_slots:
+            return await run_in_threadpool(transcribe_wav, input_path)
+    finally:
+        await file.close()
+        shutil.rmtree(workdir, ignore_errors=True)
