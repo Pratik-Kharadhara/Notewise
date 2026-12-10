@@ -208,6 +208,19 @@ export function ProcessingPage() {
                 </div>
               )}
 
+              {job?.warning && (
+                <div
+                  role="status"
+                  className="p-4 rounded-2xl border bg-amber-50 border-amber-200 flex items-start gap-3 text-sm text-amber-900"
+                >
+                  <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="flex-1">
+                    <p className="font-bold">Transcript length guard</p>
+                    <p className="mt-0.5">{job.warning}</p>
+                  </div>
+                </div>
+              )}
+
               {/* Stage Stepper */}
               <ol className="space-y-3" aria-label="Processing pipeline stages">
                 {PIPELINE_STEPS.map((step, idx) => {

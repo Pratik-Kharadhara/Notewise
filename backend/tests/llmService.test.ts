@@ -148,11 +148,17 @@ describe('LLMService Failure Propagation & Retry Behavior', () => {
       word_count: 6,
     });
 
-    // Run retryJob when transcript exists: notes & cheatsheet succeed, mindmap throws -> partial
+    // Run retryJob when transcript exists: immediately returns 'processing' and runs async
     const partialRes = await orchestrator.retryJob(jobId);
-    assert.equal(partialRes.status, 'partial');
+    assert.equal(partialRes.status, 'processing');
+    assert.equal(partialRes.jobId, jobId);
+    assert.deepEqual(partialRes.retried_artifacts.sort(), ['cheatsheet', 'mindmap', 'notes']);
 
-    const partialJob = await db.getJob(jobId);
+    let partialJob = await db.getJob(jobId);
+    for (let i = 0; i < 30 && partialJob?.status === 'processing'; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      partialJob = await db.getJob(jobId);
+    }
     assert.equal(partialJob?.status, 'partial');
     assert.deepEqual(partialJob?.completed_artifacts?.sort(), ['cheatsheet', 'notes']);
     assert.match(partialJob?.error_message || '', /mindmap:.*Gemini mindmap timeout/);
@@ -160,9 +166,14 @@ describe('LLMService Failure Propagation & Retry Behavior', () => {
     // Now mindmap succeeds on retry -> transitions to done
     mindmapShouldFail = false;
     const doneRes = await orchestrator.retryJob(jobId);
-    assert.equal(doneRes.status, 'done');
+    assert.equal(doneRes.status, 'processing');
+    assert.deepEqual(doneRes.retried_artifacts, ['mindmap']);
 
-    const doneJob = await db.getJob(jobId);
+    let doneJob = await db.getJob(jobId);
+    for (let i = 0; i < 30 && doneJob?.status === 'processing'; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      doneJob = await db.getJob(jobId);
+    }
     assert.equal(doneJob?.status, 'done');
     assert.equal(doneJob?.error_message, null);
     assert.deepEqual(doneJob?.completed_artifacts?.sort(), ['cheatsheet', 'mindmap', 'notes']);
@@ -196,9 +207,13 @@ describe('LLMService Failure Propagation & Retry Behavior', () => {
     });
 
     const failRes = await orchestrator.retryJob(jobId);
-    assert.equal(failRes.status, 'failed');
+    assert.equal(failRes.status, 'processing');
 
-    const failedJob = await db.getJob(jobId);
+    let failedJob = await db.getJob(jobId);
+    for (let i = 0; i < 30 && failedJob?.status === 'processing'; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      failedJob = await db.getJob(jobId);
+    }
     assert.equal(failedJob?.status, 'failed');
     assert.equal(failedJob?.stage, 'failed');
     assert.deepEqual(failedJob?.completed_artifacts, []);

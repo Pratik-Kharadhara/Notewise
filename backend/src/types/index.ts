@@ -57,6 +57,8 @@ export interface TranscriptData {
   full_text: string;
   segments: TranscriptSegment[];
   word_count: number;
+  transcript_truncated?: boolean;
+  warning?: string | null;
   created_at?: string;
 }
 
@@ -91,6 +93,8 @@ export interface JobData {
   stage?: PipelineStage;
   progress?: number;
   error_message?: string | null;
+  warning?: string | null;
+  transcript_truncated?: boolean;
   completed_artifacts?: OutputType[];
   created_at: string;
   updated_at: string;
