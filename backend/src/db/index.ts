@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 import fs from 'fs';
 import path from 'path';
 import { env } from '../config/env';
+import { buildTranscriptTruncationWarning } from '../utils/transcriptGuard';
 import {
   RecordingData,
   JobData,
@@ -318,18 +319,21 @@ export class DatabaseStore {
     const cached = this.memoryJobs.get(row.id);
 
     let artifacts: OutputType[] = cached?.completed_artifacts || [];
-    let hasTranscript = Boolean(this.memoryTranscripts.get(row.id));
+    const memTranscript = this.memoryTranscripts.get(row.id);
+    let hasTranscript = Boolean(memTranscript);
+    let transcriptWordCount = memTranscript?.word_count || 0;
     let hasCleanedAudio = Boolean(this.memoryRecordings.get(row.recording_id)?.cleaned_audio_path);
 
     if (this.usePostgres && this.pgPool) {
       try {
         const [outRes, transRes, recRes] = await Promise.all([
           this.pgPool.query('SELECT type FROM outputs WHERE job_id = $1', [row.id]),
-          this.pgPool.query('SELECT 1 FROM transcripts WHERE job_id = $1 LIMIT 1', [row.id]),
+          this.pgPool.query('SELECT word_count FROM transcripts WHERE job_id = $1 LIMIT 1', [row.id]),
           this.pgPool.query('SELECT cleaned_audio_path FROM recordings WHERE id = $1', [row.recording_id]),
         ]);
         artifacts = outRes.rows.map((r) => r.type as OutputType);
         hasTranscript = transRes.rows.length > 0 || hasTranscript;
+        transcriptWordCount = Number(transRes.rows[0]?.word_count) || transcriptWordCount;
         hasCleanedAudio = Boolean(recRes.rows[0]?.cleaned_audio_path) || hasCleanedAudio;
       } catch (e) {
         console.error('[Database] Postgres hydrateJobRow error:', e);
@@ -346,12 +350,19 @@ export class DatabaseStore {
       hasTranscript,
       completedArtifactsCount: artifacts.length,
     });
+    const derivedWarning = buildTranscriptTruncationWarning(transcriptWordCount);
+    const warning = cached?.warning ?? row.warning ?? derivedWarning;
+    const transcriptTruncated = Boolean(
+      cached?.transcript_truncated ?? row.transcript_truncated ?? derivedWarning
+    );
 
     return {
       ...cached,
       ...row,
       stage: cached?.stage ?? row.stage ?? derived.stage,
       progress: cached?.progress ?? row.progress ?? derived.progress,
+      warning,
+      transcript_truncated: transcriptTruncated,
       completed_artifacts: artifacts,
     };
   }
@@ -525,12 +536,15 @@ export class DatabaseStore {
         const res = await this.pgPool.query('SELECT * FROM transcripts WHERE job_id = $1', [jobId]);
         if (res.rows.length > 0) {
           const row = res.rows[0];
+          const warning = buildTranscriptTruncationWarning(Number(row.word_count) || 0);
           return {
             id: row.id,
             job_id: row.job_id,
             full_text: row.full_text,
             segments: typeof row.segments === 'string' ? JSON.parse(row.segments) : row.segments,
             word_count: row.word_count,
+            transcript_truncated: Boolean(warning),
+            warning,
             created_at: row.created_at,
           };
         }
@@ -538,7 +552,14 @@ export class DatabaseStore {
         console.error('[Database] Postgres getTranscript error:', e);
       }
     }
-    return this.memoryTranscripts.get(jobId) || null;
+    const mem = this.memoryTranscripts.get(jobId);
+    if (!mem) return null;
+    const warning = mem.warning ?? buildTranscriptTruncationWarning(mem.word_count);
+    return {
+      ...mem,
+      transcript_truncated: Boolean(mem.transcript_truncated ?? warning),
+      warning,
+    };
   }
 
   // Outputs

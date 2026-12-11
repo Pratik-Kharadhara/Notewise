@@ -1,42 +1,47 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenAI } from '@google/genai';
 import { env } from '../config/env';
 import {
   NotesContent,
   CheatsheetContent,
   MindmapNode,
 } from '../types';
+import {
+  MAX_TRANSCRIPT_WORDS,
+  TranscriptGuardResult,
+  applyTranscriptLengthGuard,
+} from '../utils/transcriptGuard';
 
-export interface GenerativeModelLike {
-  generateContent(prompt: string): Promise<{
-    response: {
-      text(): string;
-    };
-  }>;
-}
+export { MAX_TRANSCRIPT_WORDS, TranscriptGuardResult, applyTranscriptLengthGuard };
 
 export interface GenAIClientLike {
-  getGenerativeModel(config: {
-    model: string;
-    generationConfig?: {
-      responseMimeType?: string;
-      temperature?: number;
-    };
-  }): GenerativeModelLike;
+  models: {
+    generateContent(params: {
+      model: string;
+      contents: string;
+      config?: {
+        responseMimeType?: string;
+        temperature?: number;
+      };
+    }): Promise<{
+      text?: string;
+    }>;
+  };
 }
 
 export class LLMService {
   private genAI: GenAIClientLike | null = null;
-  private modelName = 'gemini-1.5-flash';
+  private modelName: string;
 
-  constructor(clientOrApiKey?: GenAIClientLike | string) {
+  constructor(clientOrApiKey?: GenAIClientLike | string, modelName: string = env.LLM_MODEL) {
+    this.modelName = modelName || 'gemini-3.6-flash';
     if (typeof clientOrApiKey === 'string') {
       if (clientOrApiKey.trim()) {
-        this.genAI = new GoogleGenerativeAI(clientOrApiKey.trim());
+        this.genAI = new GoogleGenAI({ apiKey: clientOrApiKey.trim() });
       }
     } else if (clientOrApiKey) {
       this.genAI = clientOrApiKey;
     } else if (env.GEMINI_API_KEY) {
-      this.genAI = new GoogleGenerativeAI(env.GEMINI_API_KEY);
+      this.genAI = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
     }
   }
 
@@ -116,16 +121,9 @@ export class LLMService {
       return offlineFallbackGenerator();
     }
 
-    const model = this.genAI.getGenerativeModel({
-      model: this.modelName,
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.2,
-      },
-    });
-
-    const parseAndValidate = (rawText: string): T => {
-      const parsed = this.cleanAndParseJson<T>(rawText);
+    const genAI = this.genAI;
+    const parseAndValidate = (rawText: string | undefined): T => {
+      const parsed = this.cleanAndParseJson<T>(rawText || '');
       if (validator) {
         validator(parsed);
       }
@@ -134,15 +132,29 @@ export class LLMService {
 
     // Attempt 1
     try {
-      const result = await model.generateContent(prompt);
-      return parseAndValidate(result.response.text());
+      const result = await genAI.models.generateContent({
+        model: this.modelName,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.2,
+        },
+      });
+      return parseAndValidate(result.text);
     } catch (err1: any) {
       console.warn(`[LLMService] ${artifactLabel} attempt 1 failed (${err1?.message || err1}). Retrying once...`);
       // Attempt 2 (single retry per specification)
       try {
         const retryPrompt = `${prompt}\n\nIMPORTANT: The previous output failed JSON or schema validation. Return ONLY pure, valid JSON matching the exact required schema with no markdown wrapping or extra commentary.`;
-        const retryResult = await model.generateContent(retryPrompt);
-        return parseAndValidate(retryResult.response.text());
+        const retryResult = await genAI.models.generateContent({
+          model: this.modelName,
+          contents: retryPrompt,
+          config: {
+            responseMimeType: 'application/json',
+            temperature: 0.2,
+          },
+        });
+        return parseAndValidate(retryResult.text);
       } catch (err2: any) {
         const message = `LLM ${artifactLabel} generation failed after retry: ${err2?.message || String(err2)}`;
         console.error(`[LLMService] ${message}`);
@@ -155,12 +167,17 @@ export class LLMService {
    * 1. Structured Notes Generation
    */
   async generateNotes(transcript: string, lectureTitle?: string): Promise<NotesContent> {
+    const guarded = applyTranscriptLengthGuard(transcript);
+    if (guarded.warning) {
+      console.warn(`[LLMService] [Notes] ${guarded.warning}`);
+    }
+
     const prompt = `
 You are an expert academic study-notes assistant.
 Analyze the following lecture transcript and generate structured study notes.
 
 Transcript:
-"${transcript.slice(0, 30000)}"
+"${guarded.text}"
 
 Return strictly valid JSON matching this schema:
 {
@@ -228,13 +245,18 @@ Return strictly valid JSON matching this schema:
    * 2. Exam Cheatsheet Generation
    */
   async generateCheatsheet(transcript: string): Promise<CheatsheetContent> {
+    const guarded = applyTranscriptLengthGuard(transcript);
+    if (guarded.warning) {
+      console.warn(`[LLMService] [Cheatsheet] ${guarded.warning}`);
+    }
+
     const prompt = `
 You are an expert exam preparation tutor.
 Based strictly on the lecture transcript below, generate an exam-focused cheatsheet.
 Prioritize high-yield exam topics, definitions, trade-offs, and critical exam formulas.
 
 Transcript:
-"${transcript.slice(0, 30000)}"
+"${guarded.text}"
 
 Return strictly valid JSON matching this schema:
 {
@@ -276,12 +298,17 @@ Return strictly valid JSON matching this schema:
    * 3. Mindmap Generation
    */
   async generateMindmap(transcript: string, lectureTitle?: string): Promise<MindmapNode> {
+    const guarded = applyTranscriptLengthGuard(transcript);
+    if (guarded.warning) {
+      console.warn(`[LLMService] [Mindmap] ${guarded.warning}`);
+    }
+
     const prompt = `
 You are a conceptual mindmap architect.
 Extract a hierarchical taxonomy (Main Topic -> Subtopics -> Sub-subtopics) from this lecture transcript.
 
 Transcript:
-"${transcript.slice(0, 30000)}"
+"${guarded.text}"
 
 Return strictly valid recursive JSON matching this schema:
 {
@@ -355,6 +382,11 @@ Return strictly valid recursive JSON matching this schema:
   ): Promise<{ answer: string; grounded: boolean }> {
     const refusalPhrase = 'This topic was not covered in the lecture.';
 
+    const guarded = applyTranscriptLengthGuard(transcript);
+    if (guarded.warning) {
+      console.warn(`[LLMService] [Q&A] ${guarded.warning}`);
+    }
+
     if (!this.genAI) {
       // Deterministic evaluation check for test suites and offline mode
       const lowerQ = question.toLowerCase();
@@ -367,7 +399,7 @@ Return strictly valid recursive JSON matching this schema:
         .filter((w) => w.length > 2 && !stopWords.has(w));
 
       // Find sentence in transcript matching any content word
-      const sentences = transcript.split(/(?<=[.?!])\s+/);
+      const sentences = guarded.text.split(/(?<=[.?!])\s+/);
       const matchedSentence = sentences.find((s) =>
         contentWords.some((w) => s.toLowerCase().includes(w))
       );
@@ -396,7 +428,7 @@ STRICT GROUNDING RULES:
 
 Lecture Transcript:
 """
-${transcript.slice(0, 40000)}
+${guarded.text}
 """
 
 Student Question:
@@ -405,9 +437,11 @@ Student Question:
 Your Grounded Answer:
 `;
 
-    const model = this.genAI.getGenerativeModel({ model: this.modelName });
-    const result = await model.generateContent(prompt);
-    const answer = result.response.text().trim();
+    const result = await this.genAI.models.generateContent({
+      model: this.modelName,
+      contents: prompt,
+    });
+    const answer = (result.text || '').trim();
 
     if (!answer) {
       throw new Error('LLM Q&A returned an empty response');

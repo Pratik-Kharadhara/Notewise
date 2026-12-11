@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { db } from '../db';
-import { jobOrchestrator } from '../services/jobOrchestrator';
+import { formatJobStatusResponse, jobOrchestrator } from '../services/jobOrchestrator';
 import { OutputType } from '../types';
 
 export const jobsController = {
@@ -17,20 +17,7 @@ export const jobsController = {
       }
 
       // Return unified response compatible with both docs/api-contracts.md and frontend usePollJob
-      return res.json({
-        id: job.id,
-        jobId: job.id,
-        recording_id: job.recording_id,
-        recordingId: job.recording_id,
-        status: job.status,
-        stage: job.stage || (job.status === 'done' ? 'done' : 'processing'),
-        progress: job.progress || (job.status === 'done' ? 100 : 40),
-        error_message: job.error_message || null,
-        error: job.error_message || undefined,
-        completed_artifacts: job.completed_artifacts || [],
-        created_at: job.created_at,
-        updated_at: job.updated_at,
-      });
+      return res.json(formatJobStatusResponse(job));
     } catch (err: any) {
       console.error('[JobsController] getStatus error:', err);
       return res.status(500).json({ error: 'Failed to retrieve job status', message: err.message });
@@ -55,6 +42,8 @@ export const jobsController = {
         full_text: transcript.full_text,
         segments: transcript.segments,
         word_count: transcript.word_count,
+        transcript_truncated: Boolean(transcript.transcript_truncated),
+        warning: transcript.warning || null,
         created_at: transcript.created_at,
       });
     } catch (err: any) {

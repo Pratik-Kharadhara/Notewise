@@ -229,6 +229,19 @@ export function NoteDetailPage() {
           </div>
         </Card>
 
+        {recording.warning && (
+          <div
+            role="status"
+            className="no-print p-4 rounded-2xl border bg-amber-50 border-amber-200 flex items-start gap-3 text-sm text-amber-900"
+          >
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="flex-1">
+              <p className="font-bold">Long lecture notice</p>
+              <p className="mt-0.5">{recording.warning}</p>
+            </div>
+          </div>
+        )}
+
         {/* 6 Study Tabs */}
         <div className="no-print">
           <Tabs

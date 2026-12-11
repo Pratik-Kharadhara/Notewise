@@ -1,18 +1,61 @@
 import fs from 'fs';
 import { db, DatabaseStore } from '../db';
-import { audioClient } from './audioClient';
+import { audioClient, AudioClient } from './audioClient';
 import { convertToWav } from './audioConverter';
-import { whisperService } from './whisperService';
+import { whisperService, WhisperService } from './whisperService';
 import { llmService, LLMService } from './llmService';
-import { JobStatus, OutputType, PipelineStage } from '../types';
+import { buildTranscriptTruncationWarning } from '../utils/transcriptGuard';
+import { JobData, JobStatus, OutputType, PipelineStage } from '../types';
+
+export interface OrchestratorDeps {
+  convertToWav?: (inputPath: string) => Promise<string>;
+  audioClient?: Pick<AudioClient, 'cleanAudio'>;
+  whisperService?: Pick<WhisperService, 'transcribe'>;
+}
+
+export function formatJobStatusResponse(
+  job: JobData,
+  extra: { retried_artifacts?: OutputType[]; success?: boolean; message?: string } = {}
+) {
+  return {
+    ...(extra.success !== undefined ? { success: extra.success } : {}),
+    ...(extra.message !== undefined ? { message: extra.message } : {}),
+    id: job.id,
+    jobId: job.id,
+    job_id: job.id,
+    recording_id: job.recording_id,
+    recordingId: job.recording_id,
+    status: job.status,
+    stage: job.stage || (job.status === 'done' ? 'done' : 'processing'),
+    progress: job.progress ?? (job.status === 'done' ? 100 : 40),
+    error_message: job.error_message || null,
+    error: job.error_message || undefined,
+    warning: job.warning || null,
+    transcript_truncated: Boolean(job.transcript_truncated),
+    completed_artifacts: job.completed_artifacts || [],
+    ...(extra.retried_artifacts !== undefined
+      ? { retried_artifacts: extra.retried_artifacts }
+      : {}),
+    created_at: job.created_at,
+    updated_at: job.updated_at,
+  };
+}
 
 export class JobOrchestrator {
   private processingJobs = new Set<string>();
+  private convertToWavFn: (inputPath: string) => Promise<string>;
+  private audioCleaner: Pick<AudioClient, 'cleanAudio'>;
+  private transcriber: Pick<WhisperService, 'transcribe'>;
 
   constructor(
     private llm: LLMService = llmService,
-    private database: DatabaseStore = db
-  ) {}
+    private database: DatabaseStore = db,
+    deps: OrchestratorDeps = {}
+  ) {
+    this.convertToWavFn = deps.convertToWav ?? convertToWav;
+    this.audioCleaner = deps.audioClient ?? audioClient;
+    this.transcriber = deps.whisperService ?? whisperService;
+  }
 
   /**
    * Triggers asynchronous background pipeline execution for a newly queued job.
@@ -63,9 +106,11 @@ export class JobOrchestrator {
     let transcript = await this.database.getTranscript(jobId);
 
     if (!transcript) {
-      // Stage 3: Noise Reduction Preprocessing (skip if cleaned WAV already exists from prior run)
+      // Stage 3: Noise Reduction Preprocessing (skip if cleaned WAV already exists on disk)
       let cleanedWavPath = recording.cleaned_audio_path || '';
-      if (!cleanedWavPath || !fs.existsSync(cleanedWavPath)) {
+      if (cleanedWavPath && fs.existsSync(cleanedWavPath)) {
+        console.log(`[JobOrchestrator] [Stage 3] Reusing existing cleaned audio for job ${jobId}`);
+      } else {
         console.log(`[JobOrchestrator] [Stage 3] Preparing & cleaning audio for job ${jobId}...`);
         await this.database.updateJob(jobId, { stage: 'noise_reduction', progress: 35 });
 
@@ -73,24 +118,29 @@ export class JobOrchestrator {
           throw new Error('Recording raw_audio_path is missing');
         }
 
-        const wavPath = await convertToWav(recording.raw_audio_path);
-        cleanedWavPath = await audioClient.cleanAudio(wavPath, jobId);
+        const wavPath = await this.convertToWavFn(recording.raw_audio_path);
+        cleanedWavPath = await this.audioCleaner.cleanAudio(wavPath, jobId);
         await this.database.updateRecording(recording.id, { cleaned_audio_path: cleanedWavPath });
-      } else {
-        console.log(`[JobOrchestrator] [Stage 3] Reusing existing cleaned audio for job ${jobId}`);
       }
 
       // Stage 4: Whisper Transcription
       console.log(`[JobOrchestrator] [Stage 4] Transcribing audio for job ${jobId}...`);
       await this.database.updateJob(jobId, { stage: 'transcription', progress: 55 });
 
-      const transcriptionResult = await whisperService.transcribe(cleanedWavPath);
+      const transcriptionResult = await this.transcriber.transcribe(cleanedWavPath);
+      const lengthWarning = buildTranscriptTruncationWarning(transcriptionResult.wordCount);
+      if (lengthWarning) {
+        console.warn(`[JobOrchestrator] [Stage 4] ${lengthWarning}`);
+      }
+
       transcript = await this.database.saveTranscript({
         id: `trans-${jobId}`,
         job_id: jobId,
         full_text: transcriptionResult.fullText,
         segments: transcriptionResult.segments,
         word_count: transcriptionResult.wordCount,
+        transcript_truncated: Boolean(lengthWarning),
+        warning: lengthWarning,
         created_at: new Date().toISOString(),
       });
     } else {
@@ -98,14 +148,21 @@ export class JobOrchestrator {
     }
 
     // Stage 5: Generation (3 Independent LLM Calls)
+    const lengthWarning =
+      transcript.warning ?? buildTranscriptTruncationWarning(transcript.word_count);
     console.log(`[JobOrchestrator] [Stage 5] Generating study notes, cheatsheet & mindmap...`);
-    await this.database.updateJob(jobId, { stage: 'generating_notes', progress: 75 });
+    await this.database.updateJob(jobId, {
+      stage: 'generating_notes',
+      progress: 75,
+      warning: lengthWarning,
+      transcript_truncated: Boolean(lengthWarning),
+    });
 
     await this.generateOutputsForJob(jobId, transcript.full_text, recording.title);
   }
 
   /**
-   * Independent parallel LLM generation with Partial-Success handling
+   * Independent LLM generation with Partial-Success handling
    */
   private async generateOutputsForJob(
     jobId: string,
@@ -269,7 +326,8 @@ export class JobOrchestrator {
 
   /**
    * Selective retry endpoint:
-   * Re-runs only missing or failed stages without repeating expensive audio cleaning or Whisper transcription.
+   * Guards against duplicate concurrent execution, sets status to 'processing' immediately,
+   * runs missing stages asynchronously via setImmediate, and returns JobStatusResponse.
    */
   async retryJob(jobId: string) {
     const job = await this.database.getJob(jobId);
@@ -277,34 +335,37 @@ export class JobOrchestrator {
       throw new Error('Job not found');
     }
 
+    // Concurrency guard: if job is already running, return current state immediately
+    if (this.processingJobs.has(jobId)) {
+      return formatJobStatusResponse(job, {
+        success: true,
+        retried_artifacts: [],
+        message: 'Job is already processing',
+      });
+    }
+
     const transcript = await this.database.getTranscript(jobId);
     const recording = await this.database.getRecording(job.recording_id);
 
-    // If transcript is missing, restart from available stage (skips Stage 3 if cleaned WAV exists)
+    // If transcript is missing, restart from available stage (runPipeline skips Stage 3 if cleaned WAV exists)
     if (!transcript) {
-      await this.database.updateJob(jobId, {
-        status: 'queued',
-        stage: 'uploaded',
-        progress: 10,
-        error_message: null,
-      });
+      const hasCleanedAudio = Boolean(
+        recording?.cleaned_audio_path && fs.existsSync(recording.cleaned_audio_path)
+      );
+      const updated =
+        (await this.database.updateJob(jobId, {
+          status: 'processing',
+          stage: hasCleanedAudio ? 'transcription' : 'uploaded',
+          progress: hasCleanedAudio ? 55 : 10,
+          error_message: null,
+        })) || job;
+
       await this.processJob(jobId);
-      const queuedJob = (await this.database.getJob(jobId)) || job;
-      return {
+      return formatJobStatusResponse(updated, {
         success: true,
-        id: queuedJob.id,
-        jobId: queuedJob.id,
-        job_id: queuedJob.id,
-        recordingId: queuedJob.recording_id,
-        recording_id: queuedJob.recording_id,
-        status: queuedJob.status,
-        stage: queuedJob.stage || 'uploaded',
-        progress: queuedJob.progress ?? 10,
-        completed_artifacts: queuedJob.completed_artifacts || [],
-        retried_artifacts: ['notes', 'cheatsheet', 'mindmap'] as OutputType[],
-        error_message: null,
-        message: 'Restarting pipeline from last saved stage',
-      };
+        retried_artifacts: ['notes', 'cheatsheet', 'mindmap'],
+        message: 'Retry started asynchronously',
+      });
     }
 
     const existingOutputs = await this.database.getAllOutputs(jobId);
@@ -312,34 +373,37 @@ export class JobOrchestrator {
       (type) => !existingOutputs[type]
     );
 
-    // Otherwise only regenerate missing artifacts
-    await this.database.updateJob(jobId, {
-      status: 'processing',
-      stage: 'generating_notes',
-      progress: 75,
-      error_message: null,
-    });
-    await this.generateOutputsForJob(jobId, transcript.full_text, recording?.title);
+    this.processingJobs.add(jobId);
+    const updatedJob =
+      (await this.database.updateJob(jobId, {
+        status: 'processing',
+        stage: 'generating_notes',
+        progress: 75,
+        error_message: null,
+      })) || job;
 
-    const updatedJob = (await this.database.getJob(jobId)) || job;
-    return {
+    setImmediate(async () => {
+      try {
+        await this.generateOutputsForJob(jobId, transcript.full_text, recording?.title);
+      } catch (err: any) {
+        console.error(`[JobOrchestrator] Retry for job ${jobId} failed:`, err);
+        await this.database.updateJob(jobId, {
+          status: 'failed',
+          stage: 'failed',
+          progress: 0,
+          error_message: err?.message || 'Retry execution failed',
+        });
+      } finally {
+        this.processingJobs.delete(jobId);
+      }
+    });
+
+    return formatJobStatusResponse(updatedJob, {
       success: true,
-      id: updatedJob.id,
-      jobId: updatedJob.id,
-      job_id: updatedJob.id,
-      recordingId: updatedJob.recording_id,
-      recording_id: updatedJob.recording_id,
-      status: updatedJob.status,
-      stage: updatedJob.stage || 'done',
-      progress: updatedJob.progress ?? 100,
-      completed_artifacts: updatedJob.completed_artifacts || [],
       retried_artifacts: retriedArtifacts,
-      error_message: updatedJob.error_message || null,
-      error: updatedJob.error_message || undefined,
-      message: 'Retry completed successfully',
-    };
+      message: 'Retry started asynchronously',
+    });
   }
 }
 
 export const jobOrchestrator = new JobOrchestrator();
-

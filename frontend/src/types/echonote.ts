@@ -82,6 +82,8 @@ export interface Recording {
   createdAt: string;
   updatedAt: string;
   error?: string;
+  warning?: string;
+  transcriptTruncated?: boolean;
   transcript: TranscriptSegment[];
   notes: StructuredNotes | null;
   cheatsheet: Cheatsheet | null;
@@ -96,6 +98,8 @@ export interface JobStatusResponse {
   stage: PipelineStage;
   progress: number;
   error?: string;
+  warning?: string | null;
+  transcript_truncated?: boolean;
   completed_artifacts?: string[];
 }
 
