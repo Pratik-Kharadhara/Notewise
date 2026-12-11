@@ -1,4 +1,4 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenAI } from '@google/genai';
 import { env } from '../config/env';
 import {
   NotesContent,
@@ -13,37 +13,35 @@ import {
 
 export { MAX_TRANSCRIPT_WORDS, TranscriptGuardResult, applyTranscriptLengthGuard };
 
-export interface GenerativeModelLike {
-  generateContent(prompt: string): Promise<{
-    response: {
-      text(): string;
-    };
-  }>;
-}
-
 export interface GenAIClientLike {
-  getGenerativeModel(config: {
-    model: string;
-    generationConfig?: {
-      responseMimeType?: string;
-      temperature?: number;
-    };
-  }): GenerativeModelLike;
+  models: {
+    generateContent(params: {
+      model: string;
+      contents: string;
+      config?: {
+        responseMimeType?: string;
+        temperature?: number;
+      };
+    }): Promise<{
+      text?: string;
+    }>;
+  };
 }
 
 export class LLMService {
   private genAI: GenAIClientLike | null = null;
-  private modelName = 'gemini-1.5-flash';
+  private modelName: string;
 
-  constructor(clientOrApiKey?: GenAIClientLike | string) {
+  constructor(clientOrApiKey?: GenAIClientLike | string, modelName: string = env.LLM_MODEL) {
+    this.modelName = modelName || 'gemini-3.6-flash';
     if (typeof clientOrApiKey === 'string') {
       if (clientOrApiKey.trim()) {
-        this.genAI = new GoogleGenerativeAI(clientOrApiKey.trim());
+        this.genAI = new GoogleGenAI({ apiKey: clientOrApiKey.trim() });
       }
     } else if (clientOrApiKey) {
       this.genAI = clientOrApiKey;
     } else if (env.GEMINI_API_KEY) {
-      this.genAI = new GoogleGenerativeAI(env.GEMINI_API_KEY);
+      this.genAI = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
     }
   }
 
@@ -123,16 +121,9 @@ export class LLMService {
       return offlineFallbackGenerator();
     }
 
-    const model = this.genAI.getGenerativeModel({
-      model: this.modelName,
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.2,
-      },
-    });
-
-    const parseAndValidate = (rawText: string): T => {
-      const parsed = this.cleanAndParseJson<T>(rawText);
+    const genAI = this.genAI;
+    const parseAndValidate = (rawText: string | undefined): T => {
+      const parsed = this.cleanAndParseJson<T>(rawText || '');
       if (validator) {
         validator(parsed);
       }
@@ -141,15 +132,29 @@ export class LLMService {
 
     // Attempt 1
     try {
-      const result = await model.generateContent(prompt);
-      return parseAndValidate(result.response.text());
+      const result = await genAI.models.generateContent({
+        model: this.modelName,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.2,
+        },
+      });
+      return parseAndValidate(result.text);
     } catch (err1: any) {
       console.warn(`[LLMService] ${artifactLabel} attempt 1 failed (${err1?.message || err1}). Retrying once...`);
       // Attempt 2 (single retry per specification)
       try {
         const retryPrompt = `${prompt}\n\nIMPORTANT: The previous output failed JSON or schema validation. Return ONLY pure, valid JSON matching the exact required schema with no markdown wrapping or extra commentary.`;
-        const retryResult = await model.generateContent(retryPrompt);
-        return parseAndValidate(retryResult.response.text());
+        const retryResult = await genAI.models.generateContent({
+          model: this.modelName,
+          contents: retryPrompt,
+          config: {
+            responseMimeType: 'application/json',
+            temperature: 0.2,
+          },
+        });
+        return parseAndValidate(retryResult.text);
       } catch (err2: any) {
         const message = `LLM ${artifactLabel} generation failed after retry: ${err2?.message || String(err2)}`;
         console.error(`[LLMService] ${message}`);
@@ -432,9 +437,11 @@ Student Question:
 Your Grounded Answer:
 `;
 
-    const model = this.genAI.getGenerativeModel({ model: this.modelName });
-    const result = await model.generateContent(prompt);
-    const answer = result.response.text().trim();
+    const result = await this.genAI.models.generateContent({
+      model: this.modelName,
+      contents: prompt,
+    });
+    const answer = (result.text || '').trim();
 
     if (!answer) {
       throw new Error('LLM Q&A returned an empty response');

@@ -46,39 +46,31 @@ describe('Transcript 10k-Word Guard, Granular Stage Resume & Async retryJob', ()
   it('2.5: sends truncated transcript to LLM and persists warning on Job & Transcript', async () => {
     let capturedPrompt = '';
     const client: GenAIClientLike = {
-      getGenerativeModel() {
-        return {
-          async generateContent(prompt: string) {
-            capturedPrompt = prompt;
-            if (prompt.includes('study-notes assistant')) {
-              return {
-                response: {
-                  text: () =>
-                    JSON.stringify({
-                      title: 'Long Lecture',
-                      summary: 'Summary',
-                      key_points: ['Point 1'],
-                      definitions: [],
-                      examples: [],
-                      quick_revision_sheet: ['Rev 1'],
-                    }),
-                },
-              };
-            }
-            if (prompt.includes('exam preparation tutor')) {
-              return {
-                response: {
-                  text: () => JSON.stringify({ sections: [{ heading: 'S', bullets: ['B'] }] }),
-                },
-              };
-            }
+      models: {
+        async generateContent(params) {
+          const prompt = params.contents;
+          capturedPrompt = prompt;
+          if (prompt.includes('study-notes assistant')) {
             return {
-              response: {
-                text: () => JSON.stringify({ title: 'Long Lecture', children: [] }),
-              },
+              text: JSON.stringify({
+                title: 'Long Lecture',
+                summary: 'Summary',
+                key_points: ['Point 1'],
+                definitions: [],
+                examples: [],
+                quick_revision_sheet: ['Rev 1'],
+              }),
             };
-          },
-        };
+          }
+          if (prompt.includes('exam preparation tutor')) {
+            return {
+              text: JSON.stringify({ sections: [{ heading: 'S', bullets: ['B'] }] }),
+            };
+          }
+          return {
+            text: JSON.stringify({ title: 'Long Lecture', children: [] }),
+          };
+        },
       },
     };
 
@@ -198,18 +190,14 @@ describe('Transcript 10k-Word Guard, Granular Stage Resume & Async retryJob', ()
     let llmMindmapCalls = 0;
 
     const client: GenAIClientLike = {
-      getGenerativeModel() {
-        return {
-          async generateContent() {
-            llmMindmapCalls += 1;
-            await mindmapGate;
-            return {
-              response: {
-                text: () => JSON.stringify({ title: 'Async Retry', children: [] }),
-              },
-            };
-          },
-        };
+      models: {
+        async generateContent() {
+          llmMindmapCalls += 1;
+          await mindmapGate;
+          return {
+            text: JSON.stringify({ title: 'Async Retry', children: [] }),
+          };
+        },
       },
     };
 

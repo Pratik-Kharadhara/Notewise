@@ -10,18 +10,12 @@ function makeMockClient(
 ): GenAIClientLike {
   let calls = 0;
   return {
-    getGenerativeModel() {
-      return {
-        async generateContent(prompt: string) {
-          calls += 1;
-          const text = await handler(prompt, calls);
-          return {
-            response: {
-              text: () => text,
-            },
-          };
-        },
-      };
+    models: {
+      async generateContent(params) {
+        calls += 1;
+        const text = await handler(params.contents, calls);
+        return { text };
+      },
     },
   };
 }
