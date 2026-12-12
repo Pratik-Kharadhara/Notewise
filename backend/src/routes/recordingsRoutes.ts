@@ -28,7 +28,9 @@ router.get('/:id', recordingsController.getById);
 router.patch('/:id', recordingsController.update);
 router.delete('/:id', recordingsController.delete);
 
-// Frontend Q&A endpoint
+// Frontend Q&A endpoints
+router.get('/:id/ask', qaController.getHistoryByRecording);
+router.get('/:id/qa', qaController.getHistoryByRecording);
 router.post('/:id/ask', qaController.askByRecording);
 
 export default router;

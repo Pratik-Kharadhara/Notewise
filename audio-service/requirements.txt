@@ -9,6 +9,7 @@ numpy>=1.24
 faster-whisper>=1.1.0
 av>=11,<17  # faster-whisper 1.2.x calls av.open(..., metadata_errors="ignore"), removed in PyAV 17+
 
-# testing
+# testing & evaluation
 pytest>=7.0
 httpx>=0.27
+jiwer>=3.0.0

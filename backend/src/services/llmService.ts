@@ -28,12 +28,33 @@ export interface GenAIClientLike {
   };
 }
 
+export interface LLMServiceOptions {
+  rateLimitBackoffMs?: number;
+}
+
+function isRateLimitError(err: any): boolean {
+  const status = err?.status ?? err?.statusCode ?? err?.code;
+  if (status === 429) return true;
+  const msg = String(err?.message || '');
+  return /\b429\b|rate.?limit|quota|resource_exhausted/i.test(msg);
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export class LLMService {
   private genAI: GenAIClientLike | null = null;
   private modelName: string;
+  private rateLimitBackoffMs: number;
 
-  constructor(clientOrApiKey?: GenAIClientLike | string, modelName: string = env.LLM_MODEL) {
+  constructor(
+    clientOrApiKey?: GenAIClientLike | string,
+    modelName: string = env.LLM_MODEL,
+    options: LLMServiceOptions = {}
+  ) {
     this.modelName = modelName || 'gemini-3.6-flash';
+    this.rateLimitBackoffMs = options.rateLimitBackoffMs ?? 1000;
     if (typeof clientOrApiKey === 'string') {
       if (clientOrApiKey.trim()) {
         this.genAI = new GoogleGenAI({ apiKey: clientOrApiKey.trim() });
@@ -142,8 +163,14 @@ export class LLMService {
       });
       return parseAndValidate(result.text);
     } catch (err1: any) {
-      console.warn(`[LLMService] ${artifactLabel} attempt 1 failed (${err1?.message || err1}). Retrying once...`);
-      // Attempt 2 (single retry per specification)
+      const delayMs = isRateLimitError(err1) ? this.rateLimitBackoffMs : 0;
+      console.warn(
+        `[LLMService] ${artifactLabel} attempt 1 failed (${err1?.message || err1}). Retrying once${delayMs ? ` after ${delayMs}ms backoff` : ''}...`
+      );
+      if (delayMs > 0) {
+        await sleepMs(delayMs);
+      }
+      // Attempt 2 (single retry per specification, with short backoff on HTTP 429)
       try {
         const retryPrompt = `${prompt}\n\nIMPORTANT: The previous output failed JSON or schema validation. Return ONLY pure, valid JSON matching the exact required schema with no markdown wrapping or extra commentary.`;
         const retryResult = await genAI.models.generateContent({
@@ -437,10 +464,26 @@ Student Question:
 Your Grounded Answer:
 `;
 
-    const result = await this.genAI.models.generateContent({
-      model: this.modelName,
-      contents: prompt,
-    });
+    const genAI = this.genAI;
+    let result: { text?: string };
+    try {
+      result = await genAI.models.generateContent({
+        model: this.modelName,
+        contents: prompt,
+      });
+    } catch (err: any) {
+      if (!isRateLimitError(err)) {
+        throw err;
+      }
+      console.warn(
+        `[LLMService] Q&A hit rate limit (${err?.message || err}). Retrying after ${this.rateLimitBackoffMs}ms backoff...`
+      );
+      await sleepMs(this.rateLimitBackoffMs);
+      result = await genAI.models.generateContent({
+        model: this.modelName,
+        contents: prompt,
+      });
+    }
     const answer = (result.text || '').trim();
 
     if (!answer) {

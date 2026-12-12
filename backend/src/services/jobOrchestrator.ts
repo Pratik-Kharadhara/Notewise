@@ -1,16 +1,24 @@
 import fs from 'fs';
+import path from 'path';
+import { env } from '../config/env';
 import { db, DatabaseStore } from '../db';
 import { audioClient, AudioClient } from './audioClient';
-import { convertToWav } from './audioConverter';
-import { whisperService, WhisperService } from './whisperService';
+import { AudioChunk, chunkAudio, concatWavFiles, convertToWav } from './audioConverter';
+import {
+  stitchChunkTranscriptions,
+  TranscriptionResult,
+  whisperService,
+  WhisperService,
+} from './whisperService';
 import { llmService, LLMService } from './llmService';
 import { buildTranscriptTruncationWarning } from '../utils/transcriptGuard';
 import { JobData, JobStatus, OutputType, PipelineStage } from '../types';
 
 export interface OrchestratorDeps {
   convertToWav?: (inputPath: string) => Promise<string>;
+  chunkAudio?: (filePath: string, jobId?: string) => Promise<AudioChunk[]>;
   audioClient?: Pick<AudioClient, 'cleanAudio'>;
-  whisperService?: Pick<WhisperService, 'transcribe'>;
+  whisperService?: Pick<WhisperService, 'transcribe'> & Partial<Pick<WhisperService, 'transcribeChunks'>>;
 }
 
 export function formatJobStatusResponse(
@@ -44,8 +52,9 @@ export function formatJobStatusResponse(
 export class JobOrchestrator {
   private processingJobs = new Set<string>();
   private convertToWavFn: (inputPath: string) => Promise<string>;
+  private chunkAudioFn: (filePath: string, jobId?: string) => Promise<AudioChunk[]>;
   private audioCleaner: Pick<AudioClient, 'cleanAudio'>;
-  private transcriber: Pick<WhisperService, 'transcribe'>;
+  private transcriber: Pick<WhisperService, 'transcribe'> & Partial<Pick<WhisperService, 'transcribeChunks'>>;
 
   constructor(
     private llm: LLMService = llmService,
@@ -53,6 +62,7 @@ export class JobOrchestrator {
     deps: OrchestratorDeps = {}
   ) {
     this.convertToWavFn = deps.convertToWav ?? convertToWav;
+    this.chunkAudioFn = deps.chunkAudio ?? chunkAudio;
     this.audioCleaner = deps.audioClient ?? audioClient;
     this.transcriber = deps.whisperService ?? whisperService;
   }
@@ -106,43 +116,176 @@ export class JobOrchestrator {
     let transcript = await this.database.getTranscript(jobId);
 
     if (!transcript) {
-      // Stage 3: Noise Reduction Preprocessing (skip if cleaned WAV already exists on disk)
-      let cleanedWavPath = recording.cleaned_audio_path || '';
-      if (cleanedWavPath && fs.existsSync(cleanedWavPath)) {
-        console.log(`[JobOrchestrator] [Stage 3] Reusing existing cleaned audio for job ${jobId}`);
-      } else {
-        console.log(`[JobOrchestrator] [Stage 3] Preparing & cleaning audio for job ${jobId}...`);
-        await this.database.updateJob(jobId, { stage: 'noise_reduction', progress: 35 });
+      let wavPathToCleanup: string | null = null;
+      let persistedCleanedPath = recording.cleaned_audio_path || '';
+      const chunkDirsToCleanup = new Set<string>();
+      const cleanedTempChunkFiles: string[] = [];
 
-        if (!recording.raw_audio_path) {
-          throw new Error('Recording raw_audio_path is missing');
+      try {
+        let cleanedWavPath = persistedCleanedPath;
+        let transcriptionChunks: AudioChunk[] | null = null;
+
+        if (cleanedWavPath && fs.existsSync(cleanedWavPath)) {
+          console.log(`[JobOrchestrator] [Stage 3] Reusing existing cleaned audio for job ${jobId}`);
+        } else {
+          console.log(`[JobOrchestrator] [Stage 3] Preparing, chunking & cleaning audio for job ${jobId}...`);
+          await this.database.updateJob(jobId, { stage: 'noise_reduction', progress: 35 });
+
+          if (!recording.raw_audio_path) {
+            throw new Error('Recording raw_audio_path is missing');
+          }
+
+          const wavPath = await this.convertToWavFn(recording.raw_audio_path);
+          if (
+            path.resolve(wavPath) !== path.resolve(recording.raw_audio_path) &&
+            path.basename(wavPath).startsWith('converted-')
+          ) {
+            wavPathToCleanup = wavPath;
+          }
+
+          const rawChunks = await this.chunkAudioFn(wavPath, jobId);
+          for (const chunk of rawChunks) {
+            if (
+              path.resolve(chunk.filePath) !== path.resolve(wavPath) &&
+              path.dirname(chunk.filePath).includes(`${path.sep}chunks${path.sep}`)
+            ) {
+              chunkDirsToCleanup.add(path.dirname(chunk.filePath));
+            }
+          }
+
+          // Clean each chunk sequentially to respect audio-service 100 MB limit and CPU resources
+          const cleanedChunks: AudioChunk[] = [];
+          let anyChunkCleaned = false;
+
+          for (const chunk of rawChunks) {
+            const cleanTag = rawChunks.length > 1
+              ? `${jobId}-c${String(chunk.index).padStart(3, '0')}`
+              : jobId;
+            const cleanedChunkPath = await this.audioCleaner.cleanAudio(chunk.filePath, cleanTag);
+            const wasCleaned = path.resolve(cleanedChunkPath) !== path.resolve(chunk.filePath);
+            if (wasCleaned) {
+              anyChunkCleaned = true;
+              if (rawChunks.length > 1) {
+                cleanedTempChunkFiles.push(cleanedChunkPath);
+              }
+            }
+            cleanedChunks.push({ ...chunk, filePath: cleanedChunkPath });
+          }
+
+          transcriptionChunks = cleanedChunks;
+
+          if (rawChunks.length === 1) {
+            if (anyChunkCleaned || !wavPathToCleanup) {
+              cleanedWavPath = cleanedChunks[0].filePath;
+              persistedCleanedPath = cleanedWavPath;
+              await this.database.updateRecording(recording.id, { cleaned_audio_path: cleanedWavPath });
+            } else {
+              cleanedWavPath = wavPath;
+            }
+          } else if (anyChunkCleaned) {
+            const mergedCleanedPath = path.join(env.CLEANED_DIR, `cleaned-${jobId}.wav`);
+            const concatTempDir = chunkDirsToCleanup.values().next().value;
+            cleanedWavPath = await concatWavFiles(
+              cleanedChunks.map((c) => c.filePath),
+              mergedCleanedPath,
+              concatTempDir
+            );
+            persistedCleanedPath = cleanedWavPath;
+            await this.database.updateRecording(recording.id, { cleaned_audio_path: cleanedWavPath });
+          } else if (!wavPathToCleanup) {
+            cleanedWavPath = wavPath;
+            persistedCleanedPath = cleanedWavPath;
+            await this.database.updateRecording(recording.id, { cleaned_audio_path: cleanedWavPath });
+          } else {
+            cleanedWavPath = wavPath;
+          }
         }
 
-        const wavPath = await this.convertToWavFn(recording.raw_audio_path);
-        cleanedWavPath = await this.audioCleaner.cleanAudio(wavPath, jobId);
-        await this.database.updateRecording(recording.id, { cleaned_audio_path: cleanedWavPath });
+        // Stage 4: Whisper Transcription (chunked + stitched timestamps)
+        console.log(`[JobOrchestrator] [Stage 4] Transcribing audio for job ${jobId}...`);
+        await this.database.updateJob(jobId, { stage: 'transcription', progress: 55 });
+
+        if (!transcriptionChunks) {
+          transcriptionChunks = await this.chunkAudioFn(cleanedWavPath, jobId);
+          for (const chunk of transcriptionChunks) {
+            if (
+              cleanedWavPath &&
+              path.resolve(chunk.filePath) !== path.resolve(cleanedWavPath) &&
+              path.dirname(chunk.filePath).includes(`${path.sep}chunks${path.sep}`)
+            ) {
+              chunkDirsToCleanup.add(path.dirname(chunk.filePath));
+            }
+          }
+        }
+
+        let transcriptionResult: TranscriptionResult;
+        if (transcriptionChunks.length === 1 && transcriptionChunks[0].startTime === 0) {
+          transcriptionResult = await this.transcriber.transcribe(transcriptionChunks[0].filePath);
+        } else if (this.transcriber.transcribeChunks) {
+          transcriptionResult = await this.transcriber.transcribeChunks(transcriptionChunks);
+        } else {
+          const ordered = [...transcriptionChunks].sort((a, b) => a.index - b.index);
+          const partialResults: Array<{ chunk: AudioChunk; result: TranscriptionResult }> = [];
+          for (const chunk of ordered) {
+            const res = await this.transcriber.transcribe(chunk.filePath);
+            partialResults.push({ chunk, result: res });
+          }
+          transcriptionResult = stitchChunkTranscriptions(partialResults);
+        }
+
+        const lengthWarning = buildTranscriptTruncationWarning(transcriptionResult.wordCount);
+        if (lengthWarning) {
+          console.warn(`[JobOrchestrator] [Stage 4] ${lengthWarning}`);
+        }
+
+        transcript = await this.database.saveTranscript({
+          id: `trans-${jobId}`,
+          job_id: jobId,
+          full_text: transcriptionResult.fullText,
+          segments: transcriptionResult.segments,
+          word_count: transcriptionResult.wordCount,
+          transcript_truncated: Boolean(lengthWarning),
+          warning: lengthWarning,
+          created_at: new Date().toISOString(),
+        });
+      } finally {
+        // Delete temporary chunk directories, per-chunk cleaned temp files, and temporary converted-*.wav files
+        for (const chunkDir of chunkDirsToCleanup) {
+          try {
+            if (fs.existsSync(chunkDir)) {
+              fs.rmSync(chunkDir, { recursive: true, force: true });
+            }
+          } catch {
+            // Best-effort cleanup
+          }
+        }
+        for (const tmpCleaned of cleanedTempChunkFiles) {
+          try {
+            if (
+              fs.existsSync(tmpCleaned) &&
+              (!persistedCleanedPath || path.resolve(tmpCleaned) !== path.resolve(persistedCleanedPath)) &&
+              (!recording.raw_audio_path || path.resolve(tmpCleaned) !== path.resolve(recording.raw_audio_path))
+            ) {
+              fs.unlinkSync(tmpCleaned);
+            }
+          } catch {
+            // Best-effort cleanup
+          }
+        }
+        if (wavPathToCleanup) {
+          try {
+            if (
+              fs.existsSync(wavPathToCleanup) &&
+              (!recording.raw_audio_path || path.resolve(wavPathToCleanup) !== path.resolve(recording.raw_audio_path)) &&
+              (!persistedCleanedPath || path.resolve(wavPathToCleanup) !== path.resolve(persistedCleanedPath))
+            ) {
+              fs.unlinkSync(wavPathToCleanup);
+            }
+          } catch {
+            // Best-effort cleanup
+          }
+        }
       }
-
-      // Stage 4: Whisper Transcription
-      console.log(`[JobOrchestrator] [Stage 4] Transcribing audio for job ${jobId}...`);
-      await this.database.updateJob(jobId, { stage: 'transcription', progress: 55 });
-
-      const transcriptionResult = await this.transcriber.transcribe(cleanedWavPath);
-      const lengthWarning = buildTranscriptTruncationWarning(transcriptionResult.wordCount);
-      if (lengthWarning) {
-        console.warn(`[JobOrchestrator] [Stage 4] ${lengthWarning}`);
-      }
-
-      transcript = await this.database.saveTranscript({
-        id: `trans-${jobId}`,
-        job_id: jobId,
-        full_text: transcriptionResult.fullText,
-        segments: transcriptionResult.segments,
-        word_count: transcriptionResult.wordCount,
-        transcript_truncated: Boolean(lengthWarning),
-        warning: lengthWarning,
-        created_at: new Date().toISOString(),
-      });
     } else {
       console.log(`[JobOrchestrator] [Stage 3-4] Reusing existing transcript for job ${jobId}`);
     }
@@ -162,7 +305,7 @@ export class JobOrchestrator {
   }
 
   /**
-   * Independent LLM generation with Partial-Success handling
+   * Independent parallel LLM generation for missing artifacts with Partial-Success handling
    */
   private async generateOutputsForJob(
     jobId: string,
@@ -173,59 +316,61 @@ export class JobOrchestrator {
     const completedArtifacts: OutputType[] = [];
     const failureReasons: string[] = [];
 
-    // 1. Notes Generation
-    if (!existingOutputs.notes) {
-      try {
-        const notes = await this.llm.generateNotes(fullText, lectureTitle);
-        await this.database.saveOutput({
-          job_id: jobId,
-          type: 'notes',
-          content: notes,
-        });
-        completedArtifacts.push('notes');
-      } catch (err: any) {
-        console.error(`[JobOrchestrator] Notes generation failed for job ${jobId}:`, err.message);
-        failureReasons.push(`notes: ${err.message}`);
+    const artifactSpecs: Array<{
+      type: 'notes' | 'cheatsheet' | 'mindmap';
+      label: string;
+      run: () => Promise<any>;
+    }> = [
+      {
+        type: 'notes',
+        label: 'Notes',
+        run: () => this.llm.generateNotes(fullText, lectureTitle),
+      },
+      {
+        type: 'cheatsheet',
+        label: 'Cheatsheet',
+        run: () => this.llm.generateCheatsheet(fullText),
+      },
+      {
+        type: 'mindmap',
+        label: 'Mindmap',
+        run: () => this.llm.generateMindmap(fullText, lectureTitle),
+      },
+    ];
+
+    const missingTasks: Array<Promise<{ type: OutputType }>> = [];
+
+    for (const spec of artifactSpecs) {
+      if (existingOutputs[spec.type]) {
+        completedArtifacts.push(spec.type);
+      } else {
+        missingTasks.push(
+          (async () => {
+            const content = await spec.run();
+            await this.database.saveOutput({
+              job_id: jobId,
+              type: spec.type,
+              content,
+            });
+            return { type: spec.type };
+          })()
+        );
       }
-    } else {
-      completedArtifacts.push('notes');
     }
 
-    // 2. Cheatsheet Generation
-    if (!existingOutputs.cheatsheet) {
-      try {
-        const cheatsheet = await this.llm.generateCheatsheet(fullText);
-        await this.database.saveOutput({
-          job_id: jobId,
-          type: 'cheatsheet',
-          content: cheatsheet,
-        });
-        completedArtifacts.push('cheatsheet');
-      } catch (err: any) {
-        console.error(`[JobOrchestrator] Cheatsheet generation failed for job ${jobId}:`, err.message);
-        failureReasons.push(`cheatsheet: ${err.message}`);
-      }
-    } else {
-      completedArtifacts.push('cheatsheet');
-    }
+    const missingSpecs = artifactSpecs.filter((s) => !existingOutputs[s.type]);
+    const settled = await Promise.allSettled(missingTasks);
 
-    // 3. Mindmap Generation
-    if (!existingOutputs.mindmap) {
-      try {
-        const mindmap = await this.llm.generateMindmap(fullText, lectureTitle);
-        await this.database.saveOutput({
-          job_id: jobId,
-          type: 'mindmap',
-          content: mindmap,
-        });
-        completedArtifacts.push('mindmap');
-      } catch (err: any) {
-        console.error(`[JobOrchestrator] Mindmap generation failed for job ${jobId}:`, err.message);
-        failureReasons.push(`mindmap: ${err.message}`);
+    settled.forEach((res, idx) => {
+      const spec = missingSpecs[idx];
+      if (res.status === 'fulfilled') {
+        completedArtifacts.push(res.value.type);
+      } else {
+        const msg = res.reason?.message || String(res.reason || 'Unknown error');
+        console.error(`[JobOrchestrator] ${spec.label} generation failed for job ${jobId}:`, msg);
+        failureReasons.push(`${spec.type}: ${msg}`);
       }
-    } else {
-      completedArtifacts.push('mindmap');
-    }
+    });
 
     // Partial-success state machine rule:
     // If all 3 succeed -> done

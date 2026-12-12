@@ -14,7 +14,10 @@
  *   - GET/POST/PATCH/DELETE /api/folders    (folder CRUD)
  */
 
-const BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
+const BASE_URL = (
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
+  'http://localhost:5000'
+).replace(/\/$/, '');
 
 /**
  * Returns the persistent browser session ID from localStorage.
@@ -63,6 +66,84 @@ async function request(path, options = {}) {
   return response.json();
 }
 
+/**
+ * Maps raw backend GET /api/jobs/:job_id response to the UI JobStatusResponse shape
+ * without masking 'partial' status or overwriting backend-reported stages.
+ */
+export function mapJobStatusResponse(data, jobId) {
+  const status = data?.status || 'queued';
+  const completed = Array.isArray(data?.completed_artifacts) ? data.completed_artifacts : [];
+
+  let progress = typeof data?.progress === 'number' ? data.progress : 0;
+  let stage = data?.stage;
+
+  if (status === 'done') {
+    progress = 100;
+    stage = stage || 'done';
+  } else if (status === 'failed') {
+    stage = stage || 'failed';
+  } else if (status === 'partial') {
+    stage = stage || 'partial';
+    if (typeof data?.progress !== 'number') {
+      progress = Math.round((completed.length / 3) * 100);
+    }
+  } else if (status === 'processing') {
+    if (!stage) {
+      if (completed.includes('notes') || completed.includes('cheatsheet') || completed.includes('mindmap')) {
+        stage = 'generating_notes';
+      } else {
+        stage = 'transcription';
+      }
+    }
+    if (typeof data?.progress !== 'number') {
+      progress = stage === 'generating_notes' ? 75 : 45;
+    }
+  } else {
+    stage = stage || 'uploaded';
+    if (typeof data?.progress !== 'number') {
+      progress = 15;
+    }
+  }
+
+  return {
+    ...data,
+    jobId: data?.id || data?.job_id || data?.jobId || jobId,
+    job_id: data?.id || data?.job_id || data?.jobId || jobId,
+    recordingId: data?.recording_id || data?.recordingId || data?.id,
+    recording_id: data?.recording_id || data?.recordingId || data?.id,
+    status,
+    stage,
+    progress,
+    error: data?.error_message || data?.error,
+  };
+}
+
+/**
+ * Fallback mapper when GET /api/recordings/:id falls back to GET /api/jobs/:id.
+ */
+export function mapFallbackJobToRecording(job) {
+  return {
+    id: job.recording_id || job.id,
+    jobId: job.id,
+    title: job.filename || 'Lecture Audio',
+    status: job.status,
+    stage: job.stage,
+    progress: job.progress,
+    error: job.error_message || job.error,
+    warning: job.warning || null,
+    transcript_truncated: Boolean(job.transcript_truncated),
+    createdAt: job.created_at,
+    updatedAt: job.updated_at,
+    durationSeconds: 1800,
+    subjectLabel: 'Computer Science',
+    lecturer: 'Instructor',
+    transcript: [],
+    notes: null,
+    cheatsheet: null,
+    mindmap: null,
+  };
+}
+
 export const realApi = {
   // ─── Upload & Create Job (§2.1) ──────────────────────────────────────────
   /**
@@ -105,41 +186,7 @@ export const realApi = {
    */
   async getJobStatus(jobId) {
     const data = await request(`/api/jobs/${encodeURIComponent(jobId)}`);
-    const status = data.status === 'partial' ? 'processing' : (data.status || 'queued');
-    const completed = Array.isArray(data.completed_artifacts) ? data.completed_artifacts : [];
-
-    let progress = typeof data.progress === 'number' ? data.progress : 0;
-    let stage = data.stage;
-
-    if (status === 'done') {
-      progress = 100;
-      stage = 'done';
-    } else if (status === 'failed') {
-      stage = 'failed';
-    } else if (status === 'processing') {
-      if (completed.includes('notes') || completed.includes('cheatsheet') || completed.includes('mindmap')) {
-        stage = 'generating_notes';
-        progress = Math.max(progress, 75);
-      } else {
-        stage = 'transcription';
-        progress = Math.max(progress, 45);
-      }
-    } else {
-      stage = 'uploaded';
-      progress = Math.max(progress, 15);
-    }
-
-    return {
-      ...data,
-      jobId: data.id || data.job_id || data.jobId || jobId,
-      job_id: data.id || data.job_id || data.jobId || jobId,
-      recordingId: data.recording_id || data.recordingId || data.id,
-      recording_id: data.recording_id || data.recordingId || data.id,
-      status,
-      stage,
-      progress,
-      error: data.error_message || data.error,
-    };
+    return mapJobStatusResponse(data, jobId);
   },
 
   // ─── Fetch Transcript (§2.3) ──────────────────────────────────────────────
@@ -162,9 +209,23 @@ export const realApi = {
 
   // ─── Grounded Q&A (§2.5) ─────────────────────────────────────────────────
   /**
+   * GET /api/jobs/:job_id/qa
+   * Response: { job_id, history }
+   */
+  async getQaHistory(jobId) {
+    if (!jobId) return [];
+    try {
+      const res = await request(`/api/jobs/${encodeURIComponent(jobId)}/qa`);
+      return Array.isArray(res?.history) ? res.history : [];
+    } catch {
+      return [];
+    }
+  },
+
+  /**
    * POST /api/jobs/:job_id/qa
    * Body: { question }
-   * Response: { question, answer, grounded }
+   * Response: { question, answer, grounded, sources, history }
    */
   async askLectureQuestion(jobId, question) {
     return request(`/api/jobs/${encodeURIComponent(jobId)}/qa`, {
@@ -198,21 +259,7 @@ export const realApi = {
       // Fallback: if caller passed jobId or /api/recordings/:id doesn't exist, query job endpoint
       try {
         const job = await request(`/api/jobs/${encodeURIComponent(id)}`);
-        rec = {
-          id: job.recording_id || job.id,
-          jobId: job.id,
-          title: job.filename || 'Lecture Audio',
-          status: job.status === 'partial' ? 'processing' : job.status,
-          createdAt: job.created_at,
-          updatedAt: job.updated_at,
-          durationSeconds: 1800,
-          subjectLabel: 'Computer Science',
-          lecturer: 'Instructor',
-          transcript: [],
-          notes: null,
-          cheatsheet: null,
-          mindmap: null,
-        };
+        rec = mapFallbackJobToRecording(job);
       } catch {
         throw e;
       }

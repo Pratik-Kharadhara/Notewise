@@ -19,16 +19,23 @@ logger = logging.getLogger("audio-service")
 _KEEP_SUBTYPES = {"PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT", "DOUBLE"}
 
 
-def spectral_gate(data: np.ndarray, sr: int) -> np.ndarray:
+def spectral_gate(
+    data: np.ndarray,
+    sr: int,
+    stationary: bool | None = None,
+    prop_decrease: float | None = None,
+) -> np.ndarray:
     """data: (samples, channels) float32 in, same shape out. Length is preserved."""
+    use_stationary = settings.nr_stationary if stationary is None else stationary
+    use_prop = settings.nr_prop_decrease if prop_decrease is None else prop_decrease
     y = data.T                      # (channels, samples)
     if y.shape[0] == 1:
         y = y[0]                    # mono -> 1-D
     out = nr.reduce_noise(
         y=y,
         sr=sr,
-        stationary=settings.nr_stationary,
-        prop_decrease=settings.nr_prop_decrease,
+        stationary=use_stationary,
+        prop_decrease=use_prop,
         chunk_size=settings.nr_chunk_size,
         n_jobs=1,
     )
@@ -38,7 +45,12 @@ def spectral_gate(data: np.ndarray, sr: int) -> np.ndarray:
     return np.clip(out.T, -1.0, 1.0)
 
 
-def reduce_noise_wav(input_path: Path, output_path: Path) -> None:
+def reduce_noise_wav(
+    input_path: Path,
+    output_path: Path,
+    stationary: bool | None = None,
+    prop_decrease: float | None = None,
+) -> None:
     """Denoise input WAV and write output WAV (same rate, channels, length)."""
     try:
         info = sf.info(str(input_path))
@@ -74,7 +86,12 @@ def reduce_noise_wav(input_path: Path, output_path: Path) -> None:
                 if data.shape[0] != hi - lo:
                     raise CorruptedAudioError("WAV file ended unexpectedly (truncated)")
 
-                cleaned = spectral_gate(data, sr)
+                cleaned = spectral_gate(
+                    data,
+                    sr,
+                    stationary=stationary,
+                    prop_decrease=prop_decrease,
+                )
                 fout.write(cleaned[start - lo : end - lo])
     except AudioServiceError:
         raise

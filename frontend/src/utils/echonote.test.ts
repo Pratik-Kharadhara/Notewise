@@ -10,7 +10,12 @@ import {
 import { filterAndSortNotes, filterActivityByTab } from './notesFilters';
 import { mindmapJsonToMarkdown, countMindmapNodes } from './mindmapFormat';
 import { normalizeNotes } from './normalizeNotes';
+import { renderToStaticMarkup } from 'react-dom/server';
+import React from 'react';
 import { isTerminalJobStatus } from './jobStatus';
+import { mapJobStatusResponse, mapFallbackJobToRecording } from '../services/api.js';
+import { buildPdfFilename } from './pdfExport';
+import { PdfPrintableSheet } from '../features/notes/PdfPrintableSheet';
 import type { Recording } from '../types/echonote';
 
 test('validateAudioFile accepts valid mp3, wav, m4a, and webm files', () => {
@@ -204,4 +209,108 @@ test('isTerminalJobStatus stops polling on done, partial, and failed', () => {
   assert.equal(isTerminalJobStatus('processing'), false);
   assert.equal(isTerminalJobStatus(undefined), false);
 });
+
+test('api mapping preserves partial status and backend-reported stages without overwriting', () => {
+  // 1. Partial status must pass through as 'partial' and be treated as terminal
+  const partialMapped = mapJobStatusResponse(
+    {
+      id: 'job-p1',
+      recording_id: 'rec-p1',
+      status: 'partial',
+      stage: 'generating_notes',
+      progress: 82,
+      completed_artifacts: ['notes', 'cheatsheet'],
+      error_message: 'Mindmap failed',
+    },
+    'job-p1'
+  );
+  assert.equal(partialMapped.status, 'partial');
+  assert.equal(partialMapped.stage, 'generating_notes');
+  assert.equal(partialMapped.progress, 82);
+  assert.equal(partialMapped.error, 'Mindmap failed');
+  assert.equal(isTerminalJobStatus(partialMapped.status), true);
+
+  // 2. Real backend stage & progress during noise_reduction must NOT be overwritten to transcription/45
+  const nrMapped = mapJobStatusResponse(
+    {
+      id: 'job-nr',
+      recording_id: 'rec-nr',
+      status: 'processing',
+      stage: 'noise_reduction',
+      progress: 35,
+      completed_artifacts: [],
+    },
+    'job-nr'
+  );
+  assert.equal(nrMapped.status, 'processing');
+  assert.equal(nrMapped.stage, 'noise_reduction');
+  assert.equal(nrMapped.progress, 35);
+
+  // 3. Fallback stage derived only when backend sends none
+  const missingStageMapped = mapJobStatusResponse(
+    {
+      id: 'job-nostage',
+      recording_id: 'rec-nostage',
+      status: 'processing',
+      completed_artifacts: ['notes'],
+    },
+    'job-nostage'
+  );
+  assert.equal(missingStageMapped.stage, 'generating_notes');
+  assert.equal(missingStageMapped.progress, 75);
+
+  // 4. getRecordingById fallback keeps 'partial' status instead of converting to 'processing'
+  const fallbackRec = mapFallbackJobToRecording({
+    id: 'job-p1',
+    recording_id: 'rec-p1',
+    status: 'partial',
+    stage: 'partial',
+    progress: 80,
+    filename: 'lecture.wav',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:05:00Z',
+  });
+  assert.equal(fallbackRec.status, 'partial');
+  assert.equal(fallbackRec.stage, 'partial');
+});
+
+test('buildPdfFilename derives safe <slug>-notes.pdf and falls back when title is empty', () => {
+  assert.equal(
+    buildPdfFilename('Operating Systems: Virtual Memory & Paging!'),
+    'operating-systems-virtual-memory-paging-notes.pdf'
+  );
+  assert.equal(buildPdfFilename('   '), 'notewise-study-notes.pdf');
+  assert.equal(buildPdfFilename('!!!'), 'notewise-study-notes.pdf');
+  assert.equal(buildPdfFilename(undefined), 'notewise-study-notes.pdf');
+});
+
+test('PdfPrintableSheet includes cheatsheet section when present and omits it cleanly when absent', () => {
+  const withCheatsheet: Recording = {
+    ...SAMPLE_RECORDINGS[0],
+    cheatsheet: {
+      sections: [
+        {
+          heading: 'Asymptotic Rules',
+          bullets: ['Drop constant factors', 'Focus on dominant growth term'],
+        },
+      ],
+    },
+  };
+
+  const htmlWithCheatsheet = renderToStaticMarkup(
+    React.createElement(PdfPrintableSheet, { recording: withCheatsheet })
+  );
+  assert.match(htmlWithCheatsheet, /Key Exam Points/);
+  assert.match(htmlWithCheatsheet, /Exam Cheatsheet/);
+  assert.match(htmlWithCheatsheet, /Asymptotic Rules/);
+  assert.match(htmlWithCheatsheet, /Drop constant factors/);
+
+  const htmlWithoutCheatsheet = renderToStaticMarkup(
+    React.createElement(PdfPrintableSheet, { recording: SAMPLE_RECORDINGS[0] })
+  );
+  assert.match(htmlWithoutCheatsheet, /Key Exam Points/);
+  assert.doesNotMatch(htmlWithoutCheatsheet, /Exam Cheatsheet/);
+});
+
+
 
