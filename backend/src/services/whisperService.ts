@@ -4,6 +4,7 @@ import axios from 'axios';
 import FormData from 'form-data';
 import { env } from '../config/env';
 import { TranscriptSegment } from '../types';
+import type { AudioChunk } from './audioConverter';
 
 export interface TranscriptionResult {
   fullText: string;
@@ -22,15 +23,77 @@ export interface WhisperServiceConfig {
   ) => Promise<any>;
 }
 
-function formatTimestamp(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
+export function formatTimestamp(seconds: number): string {
+  const safeSeconds = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const mins = Math.floor(safeSeconds / 60);
+  const secs = Math.floor(safeSeconds % 60);
   const hrs = Math.floor(mins / 60);
   if (hrs > 0) {
     const remMins = mins % 60;
     return `${String(hrs).padStart(2, '0')}:${String(remMins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+/**
+ * Stitches chunked transcription results into a single ordered transcript:
+ * - Offsets every segment start/end by chunk.startTime
+ * - Recomputes formatted timestamps
+ * - Enforces strictly ordered, non-overlapping boundaries across chunks
+ * - Re-indexes segment IDs sequentially (seg-1, seg-2, ...)
+ * - Concatenates fullText and computes total wordCount
+ */
+export function stitchChunkTranscriptions(
+  chunkResults: Array<{
+    chunk: Pick<AudioChunk, 'index' | 'startTime' | 'duration'>;
+    result: TranscriptionResult;
+  }>
+): TranscriptionResult {
+  const ordered = [...chunkResults].sort((a, b) => a.chunk.index - b.chunk.index);
+  const allSegments: TranscriptSegment[] = [];
+  const fullTextParts: string[] = [];
+  let lastEnd = 0;
+
+  for (const { chunk, result } of ordered) {
+    const offset = Number(chunk.startTime) || 0;
+    const chunkText = String(result.fullText || '').trim();
+    if (chunkText) {
+      fullTextParts.push(chunkText);
+    }
+
+    const segs = Array.isArray(result.segments) ? result.segments : [];
+    for (const seg of segs) {
+      const text = String(seg.text || '').trim();
+      if (!text) continue;
+
+      const rawStart = offset + Math.max(0, Number(seg.start) || 0);
+      const rawEnd = offset + Math.max(0, Number(seg.end) || 0);
+      const start = Math.max(lastEnd, Number(rawStart.toFixed(3)));
+      const end = Math.max(start, Number(rawEnd.toFixed(3)));
+      lastEnd = end;
+
+      allSegments.push({
+        id: `seg-${allSegments.length + 1}`,
+        start,
+        end,
+        timestamp: formatTimestamp(start),
+        speaker: seg.speaker || 'Lecturer',
+        text,
+      });
+    }
+  }
+
+  const fullText = (
+    fullTextParts.join(' ').trim() ||
+    allSegments.map((s) => s.text).join(' ').trim()
+  );
+  const wordCount = fullText ? fullText.split(/\s+/).filter(Boolean).length : 0;
+
+  return {
+    fullText,
+    segments: allSegments,
+    wordCount,
+  };
 }
 
 function defaultPostMultipart(
@@ -95,6 +158,25 @@ export class WhisperService {
         `Transcription failed: audio-service at ${this.audioServiceUrl} returned "${serviceDetail || err.message}" and OPENAI_API_KEY is not configured.`
       );
     }
+  }
+
+  /**
+   * Transcribes an ordered list of audio chunks sequentially and stitches segments & timestamps.
+   */
+  async transcribeChunks(chunks: AudioChunk[]): Promise<TranscriptionResult> {
+    if (!Array.isArray(chunks) || chunks.length === 0) {
+      throw new Error('Cannot transcribe an empty list of audio chunks');
+    }
+
+    const orderedChunks = [...chunks].sort((a, b) => a.index - b.index);
+    const chunkResults: Array<{ chunk: AudioChunk; result: TranscriptionResult }> = [];
+
+    for (const chunk of orderedChunks) {
+      const result = await this.transcribe(chunk.filePath);
+      chunkResults.push({ chunk, result });
+    }
+
+    return stitchChunkTranscriptions(chunkResults);
   }
 
   private async transcribeViaAudioService(audioPath: string): Promise<TranscriptionResult> {

@@ -79,7 +79,7 @@ export interface RecordingData {
   created_at: string;
   // Metadata extensions supported for frontend UI integration
   title?: string;
-  folder_id?: string;
+  folder_id?: string | null;
   duration_seconds?: number;
   source?: 'recorded' | 'uploaded';
   subject_label?: string;
@@ -102,6 +102,7 @@ export interface JobData {
 
 export interface Folder {
   id: string;
+  user_id?: string;
   name: string;
   description: string;
   color: 'blue' | 'rose' | 'amber' | 'indigo' | 'emerald' | 'violet';

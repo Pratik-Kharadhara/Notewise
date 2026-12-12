@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Send, Sparkles, ShieldCheck, AlertCircle, RotateCcw } from 'lucide-react';
 import type { ChatMessage, Recording } from '../../types/echonote';
 import { api } from '../../services/index.js';
@@ -11,6 +11,50 @@ export function LectureQaTab({ recording }: { recording: Recording }) {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [lastFailedQuestion, setLastFailedQuestion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const targetId = recording.jobId || recording.id;
+    if (!targetId) {
+      setMessages([]);
+      return;
+    }
+
+    api
+      .getQaHistory(targetId)
+      .then((history) => {
+        if (!active || !Array.isArray(history)) return;
+        const hydrated: ChatMessage[] = [];
+        for (const item of history) {
+          const ts = item.created_at
+            ? new Date(item.created_at).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            : '';
+          hydrated.push({
+            id: `${item.id}-q`,
+            role: 'user',
+            content: item.question,
+            timestamp: ts,
+          });
+          hydrated.push({
+            id: `${item.id}-a`,
+            role: 'assistant',
+            content: item.answer,
+            timestamp: ts,
+          });
+        }
+        setMessages(hydrated);
+      })
+      .catch(() => {
+        // Ignore history fetch errors so user can still ask fresh questions
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [recording.jobId, recording.id]);
 
   const suggestions =
     recording.suggestedQuestions && recording.suggestedQuestions.length > 0

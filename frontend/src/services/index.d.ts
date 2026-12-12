@@ -35,6 +35,15 @@ export const api: {
     updates: Partial<Pick<Recording, 'title' | 'folderId' | 'subjectLabel'>>
   ): Promise<Recording>;
   deleteRecording(id: string): Promise<{ deleted: boolean }>;
+  getQaHistory(jobId: string): Promise<
+    Array<{
+      id: string;
+      question: string;
+      answer: string;
+      grounded?: boolean;
+      created_at?: string;
+    }>
+  >;
   askLectureQuestion(
     recordingId: string,
     question: string

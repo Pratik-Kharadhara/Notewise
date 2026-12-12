@@ -17,6 +17,7 @@ router.get('/:id/outputs/:type', jobsController.getOutput);
 router.post('/:id/retry', jobsController.retry);
 
 // Grounded Q&A per contract
+router.get('/:id/qa', qaController.getHistoryByJob);
 router.post('/:id/qa', qaController.askByJob);
 
 export default router;

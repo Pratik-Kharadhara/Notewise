@@ -441,16 +441,34 @@ export const mockApi = {
     return { deleted: true };
   },
 
+  async getQaHistory(idOrJobId) {
+    await delay(80);
+    if (!idOrJobId) return [];
+    return readStorage(`echonote_qa_${idOrJobId}`, []);
+  },
+
   async askLectureQuestion(recordingId, question) {
     await delay(550);
     if (!question || !question.trim()) {
       throw new Error('Please enter a question about this lecture.');
     }
     const recordings = readStorage(STORAGE_KEYS.recordings, INITIAL_RECORDINGS);
-    const rec = recordings.find((r) => r.id === recordingId);
+    const rec = recordings.find((r) => r.id === recordingId || r.jobId === recordingId);
     if (!rec) throw new Error('Lecture not found.');
 
-    const answer = answerFromTranscript(rec, question.trim());
-    return { answer };
+    const trimmed = question.trim();
+    const answer = answerFromTranscript(rec, trimmed);
+    const key = `echonote_qa_${rec.jobId || rec.id}`;
+    const prev = readStorage(key, []);
+    const entry = {
+      id: `qa-${Date.now()}`,
+      question: trimmed,
+      answer,
+      grounded: true,
+      sources: [],
+      created_at: new Date().toISOString(),
+    };
+    writeStorage(key, [...prev, entry]);
+    return { answer, grounded: true, sources: [] };
   },
 };

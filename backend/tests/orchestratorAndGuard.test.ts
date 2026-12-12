@@ -92,6 +92,7 @@ describe('Transcript 10k-Word Guard, Granular Stage Resume & Async retryJob', ()
     await store.createJob({ id: 'job-long-1', recording_id: 'rec-long-1', status: 'queued' });
 
     const orchestrator = new JobOrchestrator(new LLMService(client), store, {
+      chunkAudio: async (filePath) => [{ index: 0, filePath, startTime: 0, duration: 10 }],
       whisperService: {
         async transcribe() {
           return {
@@ -143,6 +144,7 @@ describe('Transcript 10k-Word Guard, Granular Stage Resume & Async retryJob', ()
     await store.createJob({ id: 'job-skip-stage3', recording_id: 'rec-skip-stage3', status: 'failed' });
 
     const orchestrator = new JobOrchestrator(new LLMService(''), store, {
+      chunkAudio: async (filePath) => [{ index: 0, filePath, startTime: 0, duration: 5 }],
       convertToWav: async () => {
         convertCalls += 1;
         return cleanedPath;

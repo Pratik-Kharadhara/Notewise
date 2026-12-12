@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import fs from 'fs';
 import path from 'path';
+import { v4 as uuidv4 } from 'uuid';
 import { env } from '../config/env';
 import { buildTranscriptTruncationWarning } from '../utils/transcriptGuard';
 import {
@@ -52,11 +53,58 @@ export function deriveJobStageAndProgress(
   }
 }
 
+function toUuidOrRandom(value?: string): string {
+  if (value && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+    return value;
+  }
+  return uuidv4();
+}
+
+function toIsoString(value: any, fallback?: string): string {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string' && value.trim()) return value;
+  return fallback || new Date().toISOString();
+}
+
+function normalizeRecordingRow(row: any): RecordingData {
+  return {
+    id: row.id,
+    session_id: row.session_id,
+    original_filename: row.original_filename,
+    raw_audio_path: row.raw_audio_path,
+    cleaned_audio_path: row.cleaned_audio_path ?? null,
+    created_at: toIsoString(row.created_at),
+    title: row.title ?? undefined,
+    folder_id: row.folder_id ?? null,
+    duration_seconds:
+      row.duration_seconds !== undefined && row.duration_seconds !== null
+        ? Number(row.duration_seconds)
+        : 1800,
+    source: row.source === 'recorded' ? 'recorded' : 'uploaded',
+    subject_label: row.subject_label ?? 'General',
+    lecturer: row.lecturer ?? 'Prof. Lecturer',
+  };
+}
+
+function normalizeFolderRow(row: any): Folder {
+  return {
+    id: row.id,
+    user_id: row.user_id || 'default',
+    name: row.name,
+    description: row.description ?? '',
+    color: (row.color || 'blue') as Folder['color'],
+    icon: (row.icon || 'folder') as Folder['icon'],
+    updatedAt: toIsoString(row.updated_at || row.updatedAt),
+    ...(row.note_count !== undefined ? { noteCount: Number(row.note_count) } : {}),
+  };
+}
+
 function createDefaultFolders(): Map<string, Folder> {
   const folders = new Map<string, Folder>();
   const defaults: Folder[] = [
     {
       id: 'cs101',
+      user_id: 'default',
       name: 'CS101: Systems',
       description: 'Data structures, algorithms, operating systems, and memory architecture.',
       color: 'blue',
@@ -65,6 +113,7 @@ function createDefaultFolders(): Map<string, Folder> {
     },
     {
       id: 'psychology',
+      user_id: 'default',
       name: 'Psychology',
       description: 'Cognitive development, memory formation, and social behavior studies.',
       color: 'rose',
@@ -73,6 +122,7 @@ function createDefaultFolders(): Map<string, Folder> {
     },
     {
       id: 'history',
+      user_id: 'default',
       name: 'World History',
       description: 'Industrialization, modern European geopolitics, and primary source seminars.',
       color: 'amber',
@@ -215,13 +265,26 @@ export class DatabaseStore {
   // Recordings
   async createRecording(data: Omit<RecordingData, 'created_at'>): Promise<RecordingData> {
     const created_at = new Date().toISOString();
-    const fullData: RecordingData = { ...data, created_at };
+    const normalizedFolderId =
+      data.folder_id && data.folder_id !== 'unassigned' ? data.folder_id : null;
+    const fullData: RecordingData = {
+      ...data,
+      folder_id: normalizedFolderId,
+      duration_seconds: data.duration_seconds ?? 1800,
+      source: data.source || 'uploaded',
+      subject_label: data.subject_label || 'General',
+      lecturer: data.lecturer || 'Prof. Lecturer',
+      created_at,
+    };
 
     if (this.usePostgres && this.pgPool) {
       try {
         const query = `
-          INSERT INTO recordings (id, session_id, original_filename, raw_audio_path, cleaned_audio_path, created_at)
-          VALUES ($1, $2, $3, $4, $5, $6)
+          INSERT INTO recordings (
+            id, session_id, original_filename, raw_audio_path, cleaned_audio_path,
+            created_at, title, folder_id, duration_seconds, source, subject_label, lecturer
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
           RETURNING *;
         `;
         const res = await this.pgPool.query(query, [
@@ -231,10 +294,16 @@ export class DatabaseStore {
           fullData.raw_audio_path,
           fullData.cleaned_audio_path || null,
           created_at,
+          fullData.title || null,
+          normalizedFolderId,
+          fullData.duration_seconds,
+          fullData.source,
+          fullData.subject_label,
+          fullData.lecturer,
         ]);
-        const row = res.rows[0];
-        this.memoryRecordings.set(fullData.id, fullData);
-        return { ...fullData, ...row };
+        const normalized = normalizeRecordingRow(res.rows[0]);
+        this.memoryRecordings.set(fullData.id, normalized);
+        return normalized;
       } catch (e) {
         console.error('[Database] Postgres createRecording error, saving to memory fallback:', e);
       }
@@ -244,40 +313,92 @@ export class DatabaseStore {
     return fullData;
   }
 
-  async getRecording(id: string): Promise<RecordingData | null> {
+  async getRecording(id: string, sessionId?: string): Promise<RecordingData | null> {
     if (this.usePostgres && this.pgPool) {
       try {
-        const res = await this.pgPool.query('SELECT * FROM recordings WHERE id = $1', [id]);
+        const query = sessionId
+          ? 'SELECT * FROM recordings WHERE id = $1 AND session_id = $2'
+          : 'SELECT * FROM recordings WHERE id = $1';
+        const params = sessionId ? [id, sessionId] : [id];
+        const res = await this.pgPool.query(query, params);
         if (res.rows.length > 0) {
-          const row = res.rows[0];
-          const cached = this.memoryRecordings.get(id);
-          return { ...cached, ...row };
+          const normalized = normalizeRecordingRow(res.rows[0]);
+          this.memoryRecordings.set(id, normalized);
+          return normalized;
         }
+        return null;
       } catch (e) {
         console.error('[Database] Postgres getRecording error:', e);
       }
     }
-    return this.memoryRecordings.get(id) || null;
+    const found = this.memoryRecordings.get(id) || null;
+    if (!found) return null;
+    if (sessionId && found.session_id !== sessionId) return null;
+    return found;
   }
 
-  async updateRecording(id: string, updates: Partial<RecordingData>): Promise<RecordingData | null> {
-    const existing = await this.getRecording(id);
+  async updateRecording(
+    id: string,
+    updates: Partial<RecordingData>,
+    sessionId?: string
+  ): Promise<RecordingData | null> {
+    const existing = await this.getRecording(id, sessionId);
     if (!existing) return null;
 
-    const merged = { ...existing, ...updates };
-    this.memoryRecordings.set(id, merged);
+    const cleanUpdates: Record<string, any> = {};
+    if (updates.cleaned_audio_path !== undefined) {
+      cleanUpdates.cleaned_audio_path = updates.cleaned_audio_path;
+    }
+    if (updates.title !== undefined) {
+      cleanUpdates.title = updates.title;
+    }
+    if (updates.folder_id !== undefined) {
+      cleanUpdates.folder_id =
+        updates.folder_id && updates.folder_id !== 'unassigned' ? updates.folder_id : null;
+    }
+    if (updates.duration_seconds !== undefined) {
+      cleanUpdates.duration_seconds = updates.duration_seconds;
+    }
+    if (updates.source !== undefined) {
+      cleanUpdates.source = updates.source;
+    }
+    if (updates.subject_label !== undefined) {
+      cleanUpdates.subject_label = updates.subject_label;
+    }
+    if (updates.lecturer !== undefined) {
+      cleanUpdates.lecturer = updates.lecturer;
+    }
 
-    if (this.usePostgres && this.pgPool && updates.cleaned_audio_path !== undefined) {
+    if (this.usePostgres && this.pgPool) {
       try {
-        await this.pgPool.query(
-          'UPDATE recordings SET cleaned_audio_path = $1 WHERE id = $2',
-          [updates.cleaned_audio_path, id]
-        );
+        const columns = Object.keys(cleanUpdates);
+        if (columns.length === 0) return existing;
+
+        const setClauses = columns.map((col, idx) => `${col} = $${idx + 1}`);
+        const values: any[] = columns.map((col) => cleanUpdates[col]);
+        values.push(id);
+
+        let whereClause = `WHERE id = $${values.length}`;
+        if (sessionId) {
+          values.push(sessionId);
+          whereClause += ` AND session_id = $${values.length}`;
+        }
+
+        const query = `UPDATE recordings SET ${setClauses.join(', ')} ${whereClause} RETURNING *;`;
+        const res = await this.pgPool.query(query, values);
+        if (res.rows.length === 0) return null;
+
+        const normalized = normalizeRecordingRow(res.rows[0]);
+        this.memoryRecordings.set(id, normalized);
+        return normalized;
       } catch (e) {
         console.error('[Database] Postgres updateRecording error:', e);
+        throw e;
       }
     }
 
+    const merged: RecordingData = { ...existing, ...cleanUpdates };
+    this.memoryRecordings.set(id, merged);
     return merged;
   }
 
@@ -289,29 +410,36 @@ export class DatabaseStore {
           : 'SELECT * FROM recordings ORDER BY created_at DESC';
         const params = sessionId ? [sessionId] : [];
         const res = await this.pgPool.query(query, params);
-        return res.rows.map((row) => ({ ...(this.memoryRecordings.get(row.id) || {}), ...row }));
+        return res.rows.map((row) => normalizeRecordingRow(row));
       } catch (e) {
         console.error('[Database] Postgres listRecordings error:', e);
       }
     }
     const all = Array.from(this.memoryRecordings.values());
-    if (sessionId) {
-      return all.filter((r) => r.session_id === sessionId);
-    }
-    return all.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    const filtered = sessionId ? all.filter((r) => r.session_id === sessionId) : all;
+    return filtered.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   }
 
-  async deleteRecording(id: string): Promise<boolean> {
-    this.memoryRecordings.delete(id);
+  async deleteRecording(id: string, sessionId?: string): Promise<boolean> {
     if (this.usePostgres && this.pgPool) {
       try {
-        await this.pgPool.query('DELETE FROM recordings WHERE id = $1', [id]);
+        const query = sessionId
+          ? 'DELETE FROM recordings WHERE id = $1 AND session_id = $2 RETURNING id'
+          : 'DELETE FROM recordings WHERE id = $1 RETURNING id';
+        const params = sessionId ? [id, sessionId] : [id];
+        const res = await this.pgPool.query(query, params);
+        if (res.rows.length === 0) return false;
+        this.memoryRecordings.delete(id);
         return true;
       } catch (e) {
         console.error('[Database] Postgres deleteRecording error:', e);
+        throw e;
       }
     }
-    return true;
+    const existing = this.memoryRecordings.get(id);
+    if (!existing) return false;
+    if (sessionId && existing.session_id !== sessionId) return false;
+    return this.memoryRecordings.delete(id);
   }
 
   // Hydrate stage, progress, and completed_artifacts from durable state when missing in memory
@@ -331,7 +459,9 @@ export class DatabaseStore {
           this.pgPool.query('SELECT word_count FROM transcripts WHERE job_id = $1 LIMIT 1', [row.id]),
           this.pgPool.query('SELECT cleaned_audio_path FROM recordings WHERE id = $1', [row.recording_id]),
         ]);
-        artifacts = outRes.rows.map((r) => r.type as OutputType);
+        artifacts = outRes.rows
+          .map((r) => r.type as OutputType)
+          .filter((t) => t !== 'qa');
         hasTranscript = transRes.rows.length > 0 || hasTranscript;
         transcriptWordCount = Number(transRes.rows[0]?.word_count) || transcriptWordCount;
         hasCleanedAudio = Boolean(recRes.rows[0]?.cleaned_audio_path) || hasCleanedAudio;
@@ -341,7 +471,7 @@ export class DatabaseStore {
     } else {
       const memOuts = this.memoryOutputs.get(row.id);
       if (memOuts) {
-        artifacts = Array.from(memOuts.keys());
+        artifacts = Array.from(memOuts.keys()).filter((t) => t !== 'qa');
       }
     }
 
@@ -515,7 +645,7 @@ export class DatabaseStore {
                segments = EXCLUDED.segments,
                word_count = EXCLUDED.word_count;`,
           [
-            transcript.id || transcript.job_id,
+            toUuidOrRandom(transcript.id || transcript.job_id),
             transcript.job_id,
             transcript.full_text,
             JSON.stringify(transcript.segments),
@@ -573,7 +703,7 @@ export class DatabaseStore {
 
     const job = this.memoryJobs.get(output.job_id);
     if (job) {
-      job.completed_artifacts = Array.from(jobOuts.keys());
+      job.completed_artifacts = Array.from(jobOuts.keys()).filter((t) => t !== 'qa');
     }
 
     if (this.usePostgres && this.pgPool) {
@@ -585,7 +715,7 @@ export class DatabaseStore {
            SET content = EXCLUDED.content,
                created_at = CURRENT_TIMESTAMP;`,
           [
-            output.id || `${output.job_id}-${output.type}`,
+            toUuidOrRandom(output.id),
             output.job_id,
             output.type,
             JSON.stringify(output.content),
@@ -645,31 +775,189 @@ export class DatabaseStore {
     return result;
   }
 
-  // Folders (supporting Frontend UI)
-  async listFolders(): Promise<Folder[]> {
-    return Array.from(this.memoryFolders.values());
+  // Folders (supporting Frontend UI with Postgres + in-memory parity)
+  async listFolders(userId?: string): Promise<Folder[]> {
+    if (this.usePostgres && this.pgPool) {
+      try {
+        const query = userId
+          ? `
+            SELECT f.*, COUNT(r.id)::int AS note_count
+            FROM folders f
+            LEFT JOIN recordings r ON r.folder_id = f.id AND r.session_id = $1
+            WHERE f.user_id = $1 OR f.user_id = 'default'
+            GROUP BY f.id
+            ORDER BY (f.user_id = $1) DESC, f.updated_at DESC
+          `
+          : `
+            SELECT f.*, COUNT(r.id)::int AS note_count
+            FROM folders f
+            LEFT JOIN recordings r ON r.folder_id = f.id
+            GROUP BY f.id
+            ORDER BY f.updated_at DESC
+          `;
+        const params = userId ? [userId] : [];
+        const res = await this.pgPool.query(query, params);
+        return res.rows.map((row) => normalizeFolderRow(row));
+      } catch (e) {
+        console.error('[Database] Postgres listFolders error:', e);
+      }
+    }
+
+    const all = Array.from(this.memoryFolders.values());
+    if (!userId) return all;
+    return all.filter((f) => !f.user_id || f.user_id === 'default' || f.user_id === userId);
   }
 
-  async getFolder(id: string): Promise<Folder | null> {
-    return this.memoryFolders.get(id) || null;
+  async getFolder(id: string, userId?: string): Promise<Folder | null> {
+    if (this.usePostgres && this.pgPool) {
+      try {
+        const query = userId
+          ? `SELECT * FROM folders WHERE id = $1 AND (user_id = $2 OR user_id = 'default')`
+          : `SELECT * FROM folders WHERE id = $1`;
+        const params = userId ? [id, userId] : [id];
+        const res = await this.pgPool.query(query, params);
+        if (res.rows.length > 0) {
+          return normalizeFolderRow(res.rows[0]);
+        }
+        return null;
+      } catch (e) {
+        console.error('[Database] Postgres getFolder error:', e);
+      }
+    }
+
+    const found = this.memoryFolders.get(id) || null;
+    if (!found) return null;
+    if (userId && found.user_id && found.user_id !== 'default' && found.user_id !== userId) {
+      return null;
+    }
+    return found;
   }
 
-  async createFolder(folder: Omit<Folder, 'updatedAt'>): Promise<Folder> {
-    const full: Folder = { ...folder, updatedAt: new Date().toISOString() };
+  async createFolder(
+    folder: Omit<Folder, 'updatedAt'>,
+    userId?: string
+  ): Promise<Folder> {
+    const nowIso = new Date().toISOString();
+    const ownerId = userId || folder.user_id || 'default';
+    const full: Folder = {
+      ...folder,
+      user_id: ownerId,
+      updatedAt: nowIso,
+    };
+
+    if (this.usePostgres && this.pgPool) {
+      try {
+        const query = `
+          INSERT INTO folders (id, user_id, name, description, color, icon, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          RETURNING *;
+        `;
+        const res = await this.pgPool.query(query, [
+          full.id,
+          ownerId,
+          full.name,
+          full.description || '',
+          full.color || 'blue',
+          full.icon || 'folder',
+          nowIso,
+          nowIso,
+        ]);
+        const normalized = normalizeFolderRow(res.rows[0]);
+        this.memoryFolders.set(normalized.id, normalized);
+        return normalized;
+      } catch (e) {
+        console.error('[Database] Postgres createFolder error, saving to memory fallback:', e);
+      }
+    }
+
     this.memoryFolders.set(full.id, full);
     return full;
   }
 
-  async updateFolder(id: string, updates: Partial<Folder>): Promise<Folder | null> {
+  async updateFolder(
+    id: string,
+    updates: Partial<Folder>,
+    userId?: string
+  ): Promise<Folder | null> {
+    const cleanUpdates: Record<string, any> = {};
+    if (updates.name !== undefined) cleanUpdates.name = updates.name;
+    if (updates.description !== undefined) cleanUpdates.description = updates.description;
+    if (updates.color !== undefined) cleanUpdates.color = updates.color;
+    if (updates.icon !== undefined) cleanUpdates.icon = updates.icon;
+
+    if (this.usePostgres && this.pgPool) {
+      try {
+        const nowIso = new Date().toISOString();
+        const columns = Object.keys(cleanUpdates);
+        if (columns.length === 0) {
+          return this.getFolder(id, userId);
+        }
+
+        const setClauses = columns.map((col, idx) => `${col} = $${idx + 1}`);
+        const values: any[] = columns.map((col) => cleanUpdates[col]);
+        values.push(nowIso);
+        setClauses.push(`updated_at = $${values.length}`);
+        values.push(id);
+
+        let whereClause = `WHERE id = $${values.length}`;
+        if (userId) {
+          values.push(userId);
+          whereClause += ` AND user_id = $${values.length}`;
+        }
+
+        const query = `UPDATE folders SET ${setClauses.join(', ')} ${whereClause} RETURNING *;`;
+        const res = await this.pgPool.query(query, values);
+        if (res.rows.length === 0) return null;
+
+        const normalized = normalizeFolderRow(res.rows[0]);
+        this.memoryFolders.set(id, normalized);
+        return normalized;
+      } catch (e) {
+        console.error('[Database] Postgres updateFolder error:', e);
+        throw e;
+      }
+    }
+
     const existing = this.memoryFolders.get(id);
     if (!existing) return null;
-    const merged = { ...existing, ...updates, updatedAt: new Date().toISOString() };
+    if (userId && existing.user_id && existing.user_id !== userId) return null;
+
+    const merged: Folder = {
+      ...existing,
+      ...cleanUpdates,
+      updatedAt: new Date().toISOString(),
+    };
     this.memoryFolders.set(id, merged);
     return merged;
   }
 
-  async deleteFolder(id: string): Promise<boolean> {
-    return this.memoryFolders.delete(id);
+  async deleteFolder(id: string, userId?: string): Promise<boolean> {
+    if (this.usePostgres && this.pgPool) {
+      try {
+        const query = userId
+          ? 'DELETE FROM folders WHERE id = $1 AND user_id = $2 RETURNING id'
+          : 'DELETE FROM folders WHERE id = $1 RETURNING id';
+        const params = userId ? [id, userId] : [id];
+        const res = await this.pgPool.query(query, params);
+        if (res.rows.length === 0) return false;
+      } catch (e) {
+        console.error('[Database] Postgres deleteFolder error:', e);
+        throw e;
+      }
+    } else {
+      const existing = this.memoryFolders.get(id);
+      if (!existing) return false;
+      if (userId && existing.user_id && existing.user_id !== userId) return false;
+    }
+
+    const deleted = this.memoryFolders.delete(id);
+    // Keep in-memory recordings aligned with FK ON DELETE SET NULL
+    for (const [recId, rec] of this.memoryRecordings.entries()) {
+      if (rec.folder_id === id) {
+        this.memoryRecordings.set(recId, { ...rec, folder_id: null });
+      }
+    }
+    return this.usePostgres ? true : deleted;
   }
 }
 
