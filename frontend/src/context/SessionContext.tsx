@@ -9,6 +9,24 @@ import React, { createContext, useContext, useMemo } from 'react';
  */
 
 const SESSION_KEY = 'notewise_session_id';
+const DISPLAY_NAME_KEY = 'notewise_user_name';
+
+function getDisplayName(): string {
+  try {
+    const direct = localStorage.getItem(DISPLAY_NAME_KEY);
+    if (direct && direct.trim()) return direct.trim();
+    const legacy = localStorage.getItem('echonote_user_v1');
+    if (legacy) {
+      const parsed = JSON.parse(legacy);
+      if (parsed && typeof parsed.name === 'string' && parsed.name.trim()) {
+        return parsed.name.trim();
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return 'Student';
+}
 
 function getOrCreateSessionId(): string {
   try {
@@ -33,15 +51,17 @@ function getOrCreateSessionId(): string {
 
 interface SessionContextValue {
   sessionId: string;
+  displayName: string;
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null);
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
   const sessionId = useMemo(() => getOrCreateSessionId(), []);
+  const displayName = useMemo(() => getDisplayName(), []);
 
   return (
-    <SessionContext.Provider value={{ sessionId }}>
+    <SessionContext.Provider value={{ sessionId, displayName }}>
       {children}
     </SessionContext.Provider>
   );

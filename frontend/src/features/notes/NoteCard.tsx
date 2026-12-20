@@ -37,13 +37,15 @@ export function NoteCard({
 }: NoteCardProps) {
   const style = getSubjectStyle(folderColor);
   const destination =
-    recording.status === 'done'
+    recording.status === 'done' || recording.status === 'partial'
       ? `/notes/${recording.id}`
       : `/processing/${recording.jobId}`;
 
   const statusBadge =
     recording.status === 'done' ? (
       <Badge variant="transcribed">Transcribed</Badge>
+    ) : recording.status === 'partial' ? (
+      <Badge variant="processing">Partial</Badge>
     ) : recording.status === 'failed' ? (
       <Badge variant="failed">Failed</Badge>
     ) : (
@@ -118,7 +120,7 @@ export function NoteCard({
             to={destination}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap transition-colors"
           >
-            {recording.status === 'done' ? 'Open notes' : 'View status'}
+            {recording.status === 'done' || recording.status === 'partial' ? 'Open notes' : 'View status'}
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>

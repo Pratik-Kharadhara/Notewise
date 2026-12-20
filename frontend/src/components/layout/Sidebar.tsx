@@ -7,9 +7,7 @@ import {
   UploadCloud,
   FileText,
   FolderClosed,
-  Calendar,
   Sparkles,
-  Layers,
   X,
 } from 'lucide-react';
 
@@ -131,22 +129,6 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           )}
         </NavLink>
 
-        <button
-          type="button"
-          disabled
-          aria-disabled="true"
-          title="Calendar integration coming soon"
-          className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-400 cursor-not-allowed opacity-75"
-        >
-          <span className="flex items-center gap-3">
-            <Calendar className="w-5 h-5 shrink-0 text-slate-300" aria-hidden="true" />
-            <span>Calendar</span>
-          </span>
-          <span className="text-[10px] font-semibold bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">
-            Soon
-          </span>
-        </button>
-
         <div className="pt-6 pb-2">
           <p className="px-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">
             AI Study Tools
@@ -160,49 +142,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           />
           <span>Smart Summaries</span>
         </NavLink>
-
-        <button
-          type="button"
-          disabled
-          aria-disabled="true"
-          title="Spaced-repetition flashcards coming soon"
-          className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-400 cursor-not-allowed opacity-75"
-        >
-          <span className="flex items-center gap-3">
-            <Layers className="w-5 h-5 shrink-0 text-slate-300" aria-hidden="true" />
-            <span>Flashcards</span>
-          </span>
-          <span className="text-[10px] font-semibold bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">
-            Soon
-          </span>
-        </button>
       </nav>
-
-      {/* Kept intact from design reference as disabled Coming Soon preview */}
-      <div className="p-4 mt-auto border-t border-slate-100">
-        <div className="bg-indigo-600 rounded-2xl p-4 text-white relative overflow-hidden">
-          <div className="relative z-10">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-sm font-semibold opacity-95">Pro Plan</p>
-              <span className="text-[10px] font-bold bg-white/20 px-2 py-0.5 rounded">
-                Coming soon
-              </span>
-            </div>
-            <p className="text-xs mt-1.5 opacity-80 leading-relaxed">
-              Unlimited transcriptions &amp; AI study tools
-            </p>
-            <button
-              type="button"
-              disabled
-              aria-disabled="true"
-              className="mt-3 w-full py-2 bg-white/90 text-indigo-600 rounded-lg text-xs font-bold opacity-80 cursor-not-allowed"
-            >
-              Coming Soon
-            </button>
-          </div>
-          <div className="absolute -right-4 -bottom-4 w-20 h-20 bg-indigo-500 rounded-full blur-2xl pointer-events-none" />
-        </div>
-      </div>
     </div>
   );
 
