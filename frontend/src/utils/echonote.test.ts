@@ -12,10 +12,16 @@ import { mindmapJsonToMarkdown, countMindmapNodes } from './mindmapFormat';
 import { normalizeNotes } from './normalizeNotes';
 import { renderToStaticMarkup } from 'react-dom/server';
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { isTerminalJobStatus } from './jobStatus';
 import { mapJobStatusResponse, mapFallbackJobToRecording } from '../services/api.js';
 import { buildPdfFilename } from './pdfExport';
 import { PdfPrintableSheet } from '../features/notes/PdfPrintableSheet';
+import { Sidebar } from '../components/layout/Sidebar';
+import { NoteCard } from '../features/notes/NoteCard';
+import { DashboardPage } from '../pages/DashboardPage';
+import { SessionProvider } from '../context/SessionContext';
+import { ToastProvider } from '../context/ToastContext';
 import type { Recording } from '../types/echonote';
 
 test('validateAudioFile accepts valid mp3, wav, m4a, and webm files', () => {
@@ -311,6 +317,64 @@ test('PdfPrintableSheet includes cheatsheet section when present and omits it cl
   assert.match(htmlWithoutCheatsheet, /Key Exam Points/);
   assert.doesNotMatch(htmlWithoutCheatsheet, /Exam Cheatsheet/);
 });
+
+test('Sidebar renders active navigation without Calendar, Flashcards, or Pro Plan Coming Soon', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(Sidebar, { mobileOpen: false, onCloseMobile: () => {} })
+    )
+  );
+  assert.match(html, /Dashboard/);
+  assert.match(html, /Smart Summaries/);
+  assert.doesNotMatch(html, /Calendar/);
+  assert.doesNotMatch(html, /Flashcards/);
+  assert.doesNotMatch(html, /Coming [Ss]oon/);
+  assert.doesNotMatch(html, /Pro Plan/);
+});
+
+test('DashboardPage renders Hello user greeting with SessionProvider, reshaped action cards, and excludes Pro/extra bloat', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        SessionProvider,
+        null,
+        React.createElement(ToastProvider, null, React.createElement(DashboardPage))
+      )
+    )
+  );
+  assert.match(html, /Hello,\s*<!--\s*-->Student|Hello,\s*Student/);
+  assert.match(html, /Get Started/);
+  assert.match(html, /Record Lecture/);
+  assert.match(html, /Upload Lecture/);
+  assert.match(html, /Recent Notes/);
+  assert.match(html, /Recent Folders/);
+  assert.doesNotMatch(html, /NoteWise Pro|Upgrade Plan|Your Study Activity|Explore AI Study Tools/);
+});
+
+test('NoteCard list layout renders partial status cleanly and links to note detail', () => {
+  const partialRec: Recording = {
+    ...SAMPLE_RECORDINGS[0],
+    status: 'partial',
+    progress: 85,
+    stage: 'done',
+  };
+  const html = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(NoteCard, { recording: partialRec, layout: 'list' })
+    )
+  );
+  assert.match(html, /Partial/);
+  assert.match(html, /Open notes/);
+  assert.match(html, /\/notes\/rec-1/);
+});
+
+
 
 
 

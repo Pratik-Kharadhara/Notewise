@@ -21,12 +21,48 @@ function WithShell({ children }: { children: React.ReactNode }) {
   return <AppLayout>{children}</AppLayout>;
 }
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected rendering error' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 shadow-sm text-center space-y-3">
+            <h1 className="text-lg font-bold text-slate-900">Something went wrong</h1>
+            <p className="text-sm text-slate-600">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
+            >
+              Reload page
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <BrowserRouter>
-      <SessionProvider>
-        <ToastProvider>
-          <Routes>
+    <AppErrorBoundary>
+      <BrowserRouter>
+        <SessionProvider>
+          <ToastProvider>
+            <Routes>
             <Route
               path="/"
               element={
@@ -90,8 +126,9 @@ export default function App() {
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-        </ToastProvider>
-      </SessionProvider>
-    </BrowserRouter>
+          </ToastProvider>
+        </SessionProvider>
+      </BrowserRouter>
+    </AppErrorBoundary>
   );
 }
