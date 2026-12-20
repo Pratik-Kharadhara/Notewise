@@ -466,7 +466,7 @@ export function DashboardPage() {
                     return (
                       <Link
                         key={folder.id}
-                        to={`/folders?selected=${encodeURIComponent(folder.id)}`}
+                        to={`/folders/${encodeURIComponent(folder.id)}`}
                         className={`flex items-center justify-between p-3 border rounded-2xl transition-colors ${style.softCardBg} ${style.softCardBorder}`}
                       >
                         <div className="flex items-center gap-3 min-w-0">

@@ -112,6 +112,14 @@ export default function App() {
               }
             />
             <Route
+              path="/folders/:folderId"
+              element={
+                <WithShell>
+                  <FoldersPage />
+                </WithShell>
+              }
+            />
+            <Route
               path="/notes/:id"
               element={
                 <WithShell>

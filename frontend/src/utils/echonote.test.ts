@@ -12,7 +12,7 @@ import { mindmapJsonToMarkdown, countMindmapNodes } from './mindmapFormat';
 import { normalizeNotes } from './normalizeNotes';
 import { renderToStaticMarkup } from 'react-dom/server';
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { isTerminalJobStatus } from './jobStatus';
 import { mapJobStatusResponse, mapFallbackJobToRecording } from '../services/api.js';
 import { buildPdfFilename } from './pdfExport';
@@ -20,6 +20,8 @@ import { PdfPrintableSheet } from '../features/notes/PdfPrintableSheet';
 import { Sidebar } from '../components/layout/Sidebar';
 import { NoteCard } from '../features/notes/NoteCard';
 import { DashboardPage } from '../pages/DashboardPage';
+import { FoldersPage } from '../pages/FoldersPage';
+import { RecordPage } from '../pages/RecordPage';
 import { SessionProvider } from '../context/SessionContext';
 import { ToastProvider } from '../context/ToastContext';
 import type { Recording } from '../types/echonote';
@@ -318,7 +320,7 @@ test('PdfPrintableSheet includes cheatsheet section when present and omits it cl
   assert.doesNotMatch(htmlWithoutCheatsheet, /Exam Cheatsheet/);
 });
 
-test('Sidebar renders active navigation without Calendar, Flashcards, or Pro Plan Coming Soon', () => {
+test('Sidebar renders core navigation without AI Study Tools, Smart Summaries, Calendar, Flashcards, or Coming Soon', () => {
   const html = renderToStaticMarkup(
     React.createElement(
       MemoryRouter,
@@ -327,11 +329,66 @@ test('Sidebar renders active navigation without Calendar, Flashcards, or Pro Pla
     )
   );
   assert.match(html, /Dashboard/);
-  assert.match(html, /Smart Summaries/);
+  assert.match(html, /Folders/);
+  assert.doesNotMatch(html, /AI Study Tools/i);
+  assert.doesNotMatch(html, /Smart Summaries/);
   assert.doesNotMatch(html, /Calendar/);
   assert.doesNotMatch(html, /Flashcards/);
   assert.doesNotMatch(html, /Coming [Ss]oon/);
   assert.doesNotMatch(html, /Pro Plan/);
+});
+
+test('FoldersPage separates directory overview from opened folder detail with Go back button', () => {
+  const listHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      { initialEntries: ['/folders'] },
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(
+          Routes,
+          null,
+          React.createElement(Route, { path: '/folders', element: React.createElement(FoldersPage) })
+        )
+      )
+    )
+  );
+  assert.match(listHtml, /Your folders/);
+  assert.doesNotMatch(listHtml, /Selected folder|Click to open|id="selected-folder"/);
+
+  const detailHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      { initialEntries: ['/folders/cs101'] },
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(
+          Routes,
+          null,
+          React.createElement(Route, { path: '/folders/:folderId', element: React.createElement(FoldersPage) })
+        )
+      )
+    )
+  );
+  assert.match(detailHtml, /Go back/);
+  assert.doesNotMatch(detailHtml, /Your folders/);
+});
+
+test('RecordPage renders centered single-panel studio without removed side panel or footer strip', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(ToastProvider, null, React.createElement(RecordPage))
+    )
+  );
+  assert.match(html, /Untitled Classroom Lecture/);
+  assert.match(html, /aria-label="Rename lecture"/);
+  assert.match(html, /aria-label="Start recording"/);
+  assert.doesNotMatch(html, /Lecture details &amp; upload|Lecture details & upload/);
+  assert.doesNotMatch(html, /Browser MediaRecorder|Post-Upload Pipeline/);
 });
 
 test('DashboardPage renders Hello user greeting with SessionProvider, reshaped action cards, and excludes Pro/extra bloat', () => {

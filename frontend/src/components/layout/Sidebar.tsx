@@ -7,7 +7,6 @@ import {
   UploadCloud,
   FileText,
   FolderClosed,
-  Sparkles,
   X,
 } from 'lucide-react';
 
@@ -127,20 +126,6 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
               <span>Folders</span>
             </>
           )}
-        </NavLink>
-
-        <div className="pt-6 pb-2">
-          <p className="px-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-            AI Study Tools
-          </p>
-        </div>
-
-        <NavLink to="/notes" onClick={onCloseMobile} className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors group">
-          <Sparkles
-            className="w-5 h-5 shrink-0 text-slate-400 group-hover:text-slate-600"
-            aria-hidden="true"
-          />
-          <span>Smart Summaries</span>
         </NavLink>
       </nav>
     </div>
